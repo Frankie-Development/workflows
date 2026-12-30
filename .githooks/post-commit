@@ -1,0 +1,4 @@
+#!/bin/sh
+# Este repositorio está excluido del hook global E:/Github/git-hooks.
+# Los cambios se registran con commits atómicos en develop y se promueven a main.
+exit 0

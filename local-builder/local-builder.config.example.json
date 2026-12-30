@@ -1,0 +1,12 @@
+{
+  "runner_dirs": [
+    "C:\\actions-runner"
+  ],
+  "github_token": "",
+  "queued_threshold_minutes": 5,
+  "idle_timeout_minutes": 15,
+  "workflow_file": "release.yml",
+  "watched_repos": [
+    "Frankie-Development/Cardeck"
+  ]
+}

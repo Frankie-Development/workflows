@@ -1,0 +1,232 @@
+name: Reusable Android Release (4-Stage + Local Fallback)
+
+on:
+  workflow_call:
+    inputs:
+      app_name:
+        description: "Nombre visible de la app en GitHub Releases (ej. Cardeck)"
+        required: true
+        type: string
+      apk_prefix:
+        description: "Prefijo de los archivos APK generados (ej. Cardeck)"
+        required: true
+        type: string
+      bump:
+        description: "Incremento SemVer: auto, patch, minor o major"
+        required: false
+        default: "auto"
+        type: string
+      exact_version:
+        description: "Versión exacta opcional X.Y.Z (reemplaza bump)"
+        required: false
+        default: ""
+        type: string
+      runner_target:
+        description: "Destino de ejecución: auto, ubuntu-latest, ubuntu-22.04 o local"
+        required: false
+        default: "auto"
+        type: string
+      java_version:
+        description: "Versión de JDK"
+        required: false
+        default: "21"
+        type: string
+      gradle_task:
+        description: "Tarea Gradle para compilar release"
+        required: false
+        default: "assembleRelease"
+        type: string
+      apk_dir:
+        description: "Directorio donde Gradle genera los APKs release"
+        required: false
+        default: "app/build/outputs/apk/release"
+        type: string
+      releases_repo:
+        description: "Repositorio público opcional owner/repo si el código fuente es privado"
+        required: false
+        default: ""
+        type: string
+      local_runner_label:
+        description: "Etiqueta del self-hosted runner local"
+        required: false
+        default: "local-builder"
+        type: string
+      timeout_minutes:
+        description: "Límite de minutos por etapa en Ubuntu antes de pasar al respaldo"
+        required: false
+        default: 15
+        type: number
+    secrets:
+      ANDROID_KEYSTORE_BASE64:
+        required: false
+      ANDROID_KEYSTORE_PASSWORD:
+        required: false
+      ANDROID_KEY_ALIAS:
+        required: false
+      ANDROID_KEY_PASSWORD:
+        required: false
+      RELEASES_REPO_TOKEN:
+        required: false
+
+permissions:
+  contents: write
+
+jobs:
+  # Etapa 1: Verificar si GitHub Actions está operativo antes de intentar compilar en Ubuntu
+  check_status:
+    name: "1. Verificar estado de GitHub Actions"
+    if: >-
+      ${{
+        inputs.runner_target == 'auto' &&
+        (github.event_name == 'workflow_dispatch' ||
+          (!startsWith(github.event.head_commit.message, 'chore(release):') &&
+           github.actor != 'github-actions[bot]'))
+      }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    outputs:
+      actions_healthy: ${{ steps.probe.outputs.actions_healthy }}
+      actions_status: ${{ steps.probe.outputs.actions_status }}
+    steps:
+      - name: Consultar estado oficial de GitHub Actions
+        id: probe
+        shell: bash
+        run: |
+          set -euo pipefail
+          STATUS="operational"
+          if SUMMARY=$(curl -fsSL --max-time 8 "https://www.githubstatus.com/api/v2/summary.json" 2>/dev/null); then
+            STATUS=$(printf '%s' "$SUMMARY" | python3 -c '
+          import json, sys
+          data = json.load(sys.stdin)
+          for comp in data.get("components", []):
+              if comp.get("name", "").strip().lower() == "actions":
+                  print(comp.get("status", "operational"))
+                  sys.exit(0)
+          print("operational")
+          ' 2>/dev/null || echo "operational")
+          fi
+
+          echo "Estado reportado para GitHub Actions: ${STATUS}"
+          echo "actions_status=${STATUS}" >> "$GITHUB_OUTPUT"
+
+          if [ "$STATUS" = "operational" ]; then
+            echo "actions_healthy=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::GitHub Actions reporta estado '${STATUS}'. Saltando directo a la etapa local (self-hosted)."
+            echo "actions_healthy=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  # Etapa 2: Compilación principal en ubuntu-latest
+  release_ubuntu:
+    name: "2. Release Android (ubuntu-latest)"
+    needs: [check_status]
+    if: >-
+      ${{
+        !cancelled() &&
+        (github.event_name == 'workflow_dispatch' ||
+          (!startsWith(github.event.head_commit.message, 'chore(release):') &&
+           github.actor != 'github-actions[bot]')) &&
+        (inputs.runner_target == 'ubuntu-latest' ||
+          (inputs.runner_target == 'auto' &&
+           needs.check_status.result == 'success' &&
+           needs.check_status.outputs.actions_healthy == 'true'))
+      }}
+    runs-on: ubuntu-latest
+    timeout-minutes: ${{ inputs.timeout_minutes }}
+    steps:
+      - name: Ejecutar Android Release Core
+        uses: Frankie-Development/workflows/.github/actions/android-release-core@main
+        with:
+          app_name: ${{ inputs.app_name }}
+          apk_prefix: ${{ inputs.apk_prefix }}
+          bump: ${{ inputs.bump }}
+          exact_version: ${{ inputs.exact_version }}
+          java_version: ${{ inputs.java_version }}
+          gradle_task: ${{ inputs.gradle_task }}
+          apk_dir: ${{ inputs.apk_dir }}
+          releases_repo: ${{ inputs.releases_repo }}
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          releases_repo_token: ${{ secrets.RELEASES_REPO_TOKEN }}
+          android_keystore_base64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          android_keystore_password: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          android_key_alias: ${{ secrets.ANDROID_KEY_ALIAS }}
+          android_key_password: ${{ secrets.ANDROID_KEY_PASSWORD }}
+
+  # Etapa 3: Respaldo en pool distinto (ubuntu-22.04) si falla o expira ubuntu-latest
+  release_ubuntu_22:
+    name: "3. Release Android (respaldo ubuntu-22.04)"
+    needs: [check_status, release_ubuntu]
+    if: >-
+      ${{
+        !cancelled() &&
+        (github.event_name == 'workflow_dispatch' ||
+          (!startsWith(github.event.head_commit.message, 'chore(release):') &&
+           github.actor != 'github-actions[bot]')) &&
+        (inputs.runner_target == 'ubuntu-22.04' ||
+          (inputs.runner_target == 'auto' &&
+           needs.release_ubuntu.result == 'failure'))
+      }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: ${{ inputs.timeout_minutes }}
+    steps:
+      - name: Ejecutar Android Release Core
+        uses: Frankie-Development/workflows/.github/actions/android-release-core@main
+        with:
+          app_name: ${{ inputs.app_name }}
+          apk_prefix: ${{ inputs.apk_prefix }}
+          bump: ${{ inputs.bump }}
+          exact_version: ${{ inputs.exact_version }}
+          java_version: ${{ inputs.java_version }}
+          gradle_task: ${{ inputs.gradle_task }}
+          apk_dir: ${{ inputs.apk_dir }}
+          releases_repo: ${{ inputs.releases_repo }}
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          releases_repo_token: ${{ secrets.RELEASES_REPO_TOKEN }}
+          android_keystore_base64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          android_keystore_password: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          android_key_alias: ${{ secrets.ANDROID_KEY_ALIAS }}
+          android_key_password: ${{ secrets.ANDROID_KEY_PASSWORD }}
+
+  # Etapa 4: Respaldo local en PC (espera al .bat silencioso con label local-builder)
+  release_local:
+    name: "4. Release Android (PC local)"
+    needs: [check_status, release_ubuntu, release_ubuntu_22]
+    if: >-
+      ${{
+        !cancelled() &&
+        (github.event_name == 'workflow_dispatch' ||
+          (!startsWith(github.event.head_commit.message, 'chore(release):') &&
+           github.actor != 'github-actions[bot]')) &&
+        (inputs.runner_target == 'local' ||
+          (inputs.runner_target == 'auto' &&
+           needs.check_status.result == 'success' &&
+           needs.check_status.outputs.actions_healthy != 'true') ||
+          (inputs.runner_target == 'auto' &&
+           needs.check_status.result == 'failure') ||
+          (inputs.runner_target == 'auto' &&
+           needs.release_ubuntu_22.result == 'failure') ||
+          (inputs.runner_target == 'ubuntu-latest' &&
+           needs.release_ubuntu.result == 'failure') ||
+          (inputs.runner_target == 'ubuntu-22.04' &&
+           needs.release_ubuntu_22.result == 'failure'))
+      }}
+    runs-on: [self-hosted, "${{ inputs.local_runner_label }}"]
+    timeout-minutes: 30
+    steps:
+      - name: Ejecutar Android Release Core (Local)
+        uses: Frankie-Development/workflows/.github/actions/android-release-core@main
+        with:
+          app_name: ${{ inputs.app_name }}
+          apk_prefix: ${{ inputs.apk_prefix }}
+          bump: ${{ inputs.bump }}
+          exact_version: ${{ inputs.exact_version }}
+          java_version: ${{ inputs.java_version }}
+          gradle_task: ${{ inputs.gradle_task }}
+          apk_dir: ${{ inputs.apk_dir }}
+          releases_repo: ${{ inputs.releases_repo }}
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          releases_repo_token: ${{ secrets.RELEASES_REPO_TOKEN }}
+          android_keystore_base64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          android_keystore_password: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          android_key_alias: ${{ secrets.ANDROID_KEY_ALIAS }}
+          android_key_password: ${{ secrets.ANDROID_KEY_PASSWORD }}

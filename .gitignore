@@ -1,0 +1,22 @@
+# Configuración y secretos locales del builder (NUNCA subir a Git)
+local-builder/local-builder.config.json
+local-builder/*.log
+local-builder/runner/
+*.log
+.env
+.env.*
+
+# Keystores y secretos
+*.jks
+*.keystore
+*.p12
+*.pfx
+*.pepk
+keystore.properties
+
+# Sistema operativo y editores
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/
