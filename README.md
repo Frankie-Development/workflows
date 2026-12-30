@@ -10,7 +10,7 @@
 
 [![Android](https://img.shields.io/badge/Android-8.0%2B-3DDC84?style=for-the-badge&logo=android&logoColor=white&labelColor=0d1117)](#android)
 [![Windows](https://img.shields.io/badge/Windows-10%2F11-0078D6?style=for-the-badge&labelColor=0d1117)](#rust)
-[![Linux](https://img.shields.io/badge/Linux-Ubuntu-FCC624?style=for-the-badge&logo=linux&logoColor=black&labelColor=0d1117)](#arquitectura)
+[![Linux](https://img.shields.io/badge/Linux-Ubuntu-FCC624?style=for-the-badge&logo=linux&logoColor=white&labelColor=0d1117)](#arquitectura)
 
 <br/>
 
@@ -88,7 +88,22 @@ jobs:
 
 </div>
 
-Copia [`templates/caller-rust-release.yml`](templates/caller-rust-release.yml) como `.github/workflows/release.yml` en tu repositorio Rust y ajusta `app_name`, `binary_name` y `artifact_prefix`.
+Copia [`templates/caller-rust-release.yml`](templates/caller-rust-release.yml) como `.github/workflows/release.yml` en tu repositorio Rust y ajusta `app_name`, `binary_name` y `artifact_prefix`:
+
+```yaml
+jobs:
+  release:
+    uses: Frankie-Development/workflows/.github/workflows/rust-release.yml@main
+    with:
+      app_name: "MiAppRust"
+      binary_name: "mi-app-rust"
+      artifact_prefix: "MiAppRust"
+      bump: ${{ github.event.inputs.bump || 'auto' }}
+      exact_version: ${{ github.event.inputs.exact_version || '' }}
+      runner_target: ${{ github.event.inputs.runner_target || 'auto' }}
+    secrets:
+      RELEASES_REPO_TOKEN: ${{ secrets.RELEASES_REPO_TOKEN }}
+```
 
 ---
 
