@@ -67,3 +67,4 @@ jobs:
       # linux_formats: "tar.gz,deb,appimage"
     secrets:
       RELEASES_REPO_TOKEN: ${{ secrets.RELEASES_REPO_TOKEN }}
+      PRIVATE_DEPS_TOKEN: ${{ secrets.PRIVATE_DEPS_TOKEN }}
