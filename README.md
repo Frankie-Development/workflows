@@ -2,6 +2,8 @@
 
 <br/>
 
+<img src="assets/logo.svg" alt="Frankie-Development Workflows icon" width="120" />
+
 # Frankie-Development Workflows
 
 ### Pipelines Reutilizables de 4 Etapas con Respaldo Local Silencioso

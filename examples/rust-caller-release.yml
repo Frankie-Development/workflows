@@ -1,0 +1,69 @@
+name: Auto Release Rust
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: "Tipo de incremento SemVer"
+        required: false
+        default: "auto"
+        type: choice
+        options:
+          - auto
+          - patch
+          - minor
+          - major
+      exact_version:
+        description: "Versión exacta opcional (ej. 1.0.0)"
+        required: false
+        default: ""
+        type: string
+      runner_target:
+        description: "Destino Windows (auto = salud -> windows-latest -> windows-2022 -> local)"
+        required: false
+        default: "auto"
+        type: choice
+        options:
+          - auto
+          - windows-latest
+          - windows-2022
+          - local
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    if: "github.event_name == 'workflow_dispatch' || (!startsWith(github.event.head_commit.message, 'chore(release):') && github.actor != 'github-actions[bot]')"
+    uses: Frankie-Development/workflows/.github/workflows/rust-release.yml@main
+    with:
+      app_name: "MiAppRust"
+      binary_name: "mi-app-rust"
+      artifact_prefix: "mi-app-rust"
+      bump: ${{ github.event.inputs.bump || 'auto' }}
+      exact_version: ${{ github.event.inputs.exact_version || '' }}
+      runner_target: ${{ github.event.inputs.runner_target || 'auto' }}
+
+      # --- Windows (opcional: descomentar para splits Inno Setup 7 + Portable Universal) ---
+      # enable_windows: true
+      # inno_iss_path: "packaging/windows/installer.iss"
+      # inno_arches: "x64,x86,arm64,universal"
+      # portable_universal: true
+      # portable_universal_arch: "x86"
+
+      # --- macOS (opcional: descomentar para activar .dmg Silicon / Intel / Universal) ---
+      # enable_macos: true
+      # macos_arches: "silicon,intel,universal"
+      # macos_bundle_id: "com.herozagastudios.mi-app-rust"
+
+      # --- Linux (opcional: descomentar para activar x64 / arm64 · AppImage / .deb / .tar.gz) ---
+      # Nota: en repos privados sin cuota ARM64 usa linux_arches: "x64" o define linux_arm64_runner.
+      # enable_linux: true
+      # linux_arches: "x64,arm64"
+      # linux_arm64_runner: "ubuntu-22.04-arm"
+      # linux_formats: "tar.gz,deb,appimage"
+    secrets:
+      RELEASES_REPO_TOKEN: ${{ secrets.RELEASES_REPO_TOKEN }}

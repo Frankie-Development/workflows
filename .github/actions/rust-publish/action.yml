@@ -1,0 +1,187 @@
+name: "Rust Publish Release"
+description: "Descarga todos los paquetes compilados, consolida SHA256SUMS.txt, actualiza Cargo.toml/Cargo.lock, crea tag, sincroniza develop y publica el GitHub Release (compatible con Ubuntu y self-hosted Windows/Linux)."
+
+inputs:
+  app_name:
+    description: "Nombre visible de la app en GitHub Releases"
+    required: true
+  version:
+    description: "Versión SemVer X.Y.Z"
+    required: true
+  tag:
+    description: "Tag Git vX.Y.Z"
+    required: true
+  releases_repo:
+    description: "Repositorio público opcional owner/repo"
+    required: false
+    default: ""
+  github_token:
+    description: "Token del repositorio llamador"
+    required: true
+  releases_repo_token:
+    description: "Token opcional con Contents: write para releases_repo"
+    required: false
+    default: ""
+
+runs:
+  using: "composite"
+  steps:
+    - name: Checkout main (historial completo)
+      uses: actions/checkout@v4
+      with:
+        ref: main
+        fetch-depth: 0
+        token: ${{ inputs.github_token }}
+
+    - name: Descargar artefactos compilados
+      uses: actions/download-artifact@v4
+      with:
+        pattern: packages-*
+        path: dist
+        merge-multiple: true
+
+    - name: Descargar notas de release
+      uses: actions/download-artifact@v4
+      with:
+        name: release-notes
+        path: ${{ runner.temp }}
+
+    - name: Consolidar SHA256SUMS.txt
+      shell: bash
+      run: |
+        set -euo pipefail
+        cd dist
+        rm -f SHA256SUMS*.txt
+        sha256sum * > SHA256SUMS.txt
+        ls -lh
+        cat SHA256SUMS.txt
+
+    - name: Confirmar versión, crear tag y sincronizar develop (solo tras builds exitosos)
+      shell: bash
+      env:
+        NEW_VER: ${{ inputs.version }}
+        NEW_TAG: ${{ inputs.tag }}
+        TEMP_DIR: ${{ runner.temp }}
+      run: |
+        set -euo pipefail
+        if command -v cygpath >/dev/null 2>&1; then
+          TEMP_DIR="$(cygpath -u "$TEMP_DIR")"
+        fi
+
+        awk -v ver="$NEW_VER" '
+          !done && /^version[[:space:]]*=[[:space:]]*"[0-9]+\.[0-9]+\.[0-9]+"/ {
+            sub(/"[0-9]+\.[0-9]+\.[0-9]+"/, "\"" ver "\"")
+            done = 1
+          }
+          { print }
+        ' Cargo.toml > "${TEMP_DIR}/Cargo.toml.new"
+        mv "${TEMP_DIR}/Cargo.toml.new" Cargo.toml
+
+        LOCK_TRACKED=false
+        if [ -f Cargo.lock ] && git ls-files --error-unmatch Cargo.lock >/dev/null 2>&1; then
+          LOCK_TRACKED=true
+          if command -v cargo >/dev/null 2>&1; then
+            cargo update --workspace --offline >/dev/null 2>&1 || true
+          fi
+          if git diff --quiet Cargo.lock 2>/dev/null; then
+            # Fallback sin red ni caché de Cargo: actualizar en Cargo.lock el paquete raíz
+            # y cualquier miembro de workspace que use `version.workspace = true`.
+            PKG_NAMES=$(
+              awk '
+                /^\[/ { in_pkg = ($0 ~ /^\[package\][[:space:]]*$/) }
+                in_pkg && /^[[:space:]]*name[[:space:]]*=[[:space:]]*"[^"]+"/ {
+                  s = $0
+                  sub(/^[[:space:]]*name[[:space:]]*=[[:space:]]*"/, "", s)
+                  sub(/".*$/, "", s)
+                  print s
+                  exit
+                }
+              ' Cargo.toml
+              while IFS= read -r m; do
+                [ "$m" = "Cargo.toml" ] && continue
+                if grep -qE '^[[:space:]]*version(\.workspace[[:space:]]*=[[:space:]]*true|[[:space:]]*=[[:space:]]*\{[^}]*workspace[[:space:]]*=[[:space:]]*true)' "$m" 2>/dev/null; then
+                  awk '
+                    /^\[/ { in_pkg = ($0 ~ /^\[package\][[:space:]]*$/) }
+                    in_pkg && /^[[:space:]]*name[[:space:]]*=[[:space:]]*"[^"]+"/ {
+                      s = $0
+                      sub(/^[[:space:]]*name[[:space:]]*=[[:space:]]*"/, "", s)
+                      sub(/".*$/, "", s)
+                      print s
+                      exit
+                    }
+                  ' "$m"
+                fi
+              done < <(git ls-files '*Cargo.toml' 2>/dev/null || true)
+            )
+            PKG_LIST=$(printf '%s\n' "$PKG_NAMES" | tr -d '\r' | awk 'NF && !seen[$0]++' | paste -sd '|' -)
+            if [ -n "$PKG_LIST" ]; then
+              awk -v ver="$NEW_VER" -v pkgs="|$PKG_LIST|" '
+                /^\[\[package\]\][[:space:]]*$/ {
+                  in_block = 1; matched = 0; print; next
+                }
+                /^\[/ {
+                  in_block = 0; matched = 0; print; next
+                }
+                in_block && /^name[[:space:]]*=[[:space:]]*"[^"]+"/ {
+                  n = $0
+                  sub(/^name[[:space:]]*=[[:space:]]*"/, "", n)
+                  sub(/".*$/, "", n)
+                  if (index(pkgs, "|" n "|") > 0) matched = 1
+                  print; next
+                }
+                in_block && matched && /^version[[:space:]]*=[[:space:]]*"[^"]+"/ {
+                  sub(/"[^"]+"/, "\"" ver "\"")
+                  matched = 0
+                  print; next
+                }
+                { print }
+              ' Cargo.lock > "${TEMP_DIR}/Cargo.lock.new"
+              mv "${TEMP_DIR}/Cargo.lock.new" Cargo.lock
+            fi
+          fi
+        fi
+
+        cp Cargo.toml "${TEMP_DIR}/release_Cargo.toml"
+        if [ "$LOCK_TRACKED" = "true" ]; then
+          cp Cargo.lock "${TEMP_DIR}/release_Cargo.lock"
+        fi
+
+        git config user.name "github-actions[bot]"
+        git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+        git add Cargo.toml
+        if [ "$LOCK_TRACKED" = "true" ] && ! git diff --quiet Cargo.lock 2>/dev/null; then
+          git add Cargo.lock
+        fi
+        git commit --allow-empty -m "chore(release): ${NEW_TAG} [skip ci]"
+        git tag -a "${NEW_TAG}" -m "Release ${NEW_TAG}"
+        git push origin main
+        git push origin "${NEW_TAG}"
+
+        if git ls-remote --exit-code --heads origin develop >/dev/null 2>&1; then
+          git fetch origin develop
+          git checkout -B develop origin/develop
+          cp "${TEMP_DIR}/release_Cargo.toml" Cargo.toml
+          SYNC_FILES=("Cargo.toml")
+          if [ "$LOCK_TRACKED" = "true" ] && [ -f "${TEMP_DIR}/release_Cargo.lock" ] && git ls-files --error-unmatch Cargo.lock >/dev/null 2>&1; then
+            cp "${TEMP_DIR}/release_Cargo.lock" Cargo.lock
+            SYNC_FILES+=("Cargo.lock")
+          fi
+          if ! git diff --quiet "${SYNC_FILES[@]}" 2>/dev/null; then
+            git add "${SYNC_FILES[@]}"
+            git commit -m "chore(release): sincronizar versión a ${NEW_TAG} [skip ci]"
+            git push origin develop || echo "::warning::No se pudo sincronizar develop automáticamente."
+          fi
+          git checkout main
+        fi
+
+    - name: Publicar GitHub Release
+      uses: softprops/action-gh-release@v2
+      with:
+        repository: ${{ inputs.releases_repo != '' && inputs.releases_repo || github.repository }}
+        token: ${{ inputs.releases_repo != '' && inputs.releases_repo_token != '' && inputs.releases_repo_token || inputs.github_token }}
+        tag_name: ${{ inputs.tag }}
+        name: "${{ inputs.app_name }} ${{ inputs.tag }}"
+        generate_release_notes: false
+        body_path: ${{ runner.temp }}/release_notes.md
+        files: |
+          dist/*

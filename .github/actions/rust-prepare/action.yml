@@ -1,0 +1,215 @@
+name: "Rust Prepare Release"
+description: "Verifica el estado de GitHub Actions, calcula la siguiente versión SemVer, genera notas OTA limpias y sube el artifact release-notes (compatible con Ubuntu y self-hosted Windows/Linux)."
+
+inputs:
+  app_name:
+    description: "Nombre visible de la app en GitHub Releases"
+    required: true
+  bump:
+    description: "Incremento SemVer: auto, patch, minor o major"
+    required: false
+    default: "auto"
+  exact_version:
+    description: "Versión exacta opcional X.Y.Z"
+    required: false
+    default: ""
+  runner_target:
+    description: "Destino configurado: auto, windows-latest, windows-2022 o local"
+    required: false
+    default: "auto"
+  linux_arches:
+    description: "Splits de CPU Linux (coma-separados): x64, arm64"
+    required: false
+    default: "x64,arm64"
+  github_token:
+    description: "Token para checkout"
+    required: true
+
+outputs:
+  should_run:
+    description: "Indica si el pipeline debe continuar"
+    value: ${{ steps.calc.outputs.should_run }}
+  actions_healthy:
+    description: "Indica si GitHub Actions reporta estado operational"
+    value: ${{ steps.probe.outputs.actions_healthy }}
+  version:
+    description: "Versión SemVer calculada (X.Y.Z)"
+    value: ${{ steps.calc.outputs.version }}
+  tag:
+    description: "Tag Git calculado (vX.Y.Z)"
+    value: ${{ steps.calc.outputs.tag }}
+  run_linux_x64:
+    description: "Indica si se debe compilar Linux x64"
+    value: ${{ steps.calc.outputs.run_linux_x64 }}
+  run_linux_arm64:
+    description: "Indica si se debe compilar Linux ARM64"
+    value: ${{ steps.calc.outputs.run_linux_arm64 }}
+
+runs:
+  using: "composite"
+  steps:
+    - name: Consultar estado oficial de GitHub Actions
+      id: probe
+      shell: bash
+      env:
+        RUNNER_TARGET: ${{ inputs.runner_target }}
+      run: |
+        set -euo pipefail
+        STATUS="operational"
+        if [ "$RUNNER_TARGET" = "auto" ]; then
+          if SUMMARY=$(curl -fsSL --max-time 8 "https://www.githubstatus.com/api/v2/summary.json" 2>/dev/null); then
+            if command -v python3 >/dev/null 2>&1; then
+              STATUS=$(printf '%s' "$SUMMARY" | python3 -c '
+        import json, sys
+        data = json.load(sys.stdin)
+        for comp in data.get("components", []):
+            if comp.get("name", "").strip().lower() == "actions":
+                print(comp.get("status", "operational"))
+                sys.exit(0)
+        print("operational")
+        ' 2>/dev/null || echo "operational")
+            fi
+          fi
+        fi
+        if [ "$STATUS" = "operational" ]; then
+          echo "actions_healthy=true" >> "$GITHUB_OUTPUT"
+        else
+          echo "::warning::GitHub Actions reporta estado '${STATUS}'. Saltando directo a la etapa local."
+          echo "actions_healthy=false" >> "$GITHUB_OUTPUT"
+        fi
+
+    - name: Checkout main (historial y tags completos)
+      uses: actions/checkout@v4
+      with:
+        ref: main
+        fetch-depth: 0
+        token: ${{ inputs.github_token }}
+
+    - name: Calcular versión SemVer, notas y matriz Linux
+      id: calc
+      shell: bash
+      env:
+        APP_NAME: ${{ inputs.app_name }}
+        INPUT_BUMP: ${{ inputs.bump }}
+        INPUT_EXACT_VERSION: ${{ inputs.exact_version }}
+        EVENT_NAME: ${{ github.event_name }}
+        LINUX_ARCHES: ${{ inputs.linux_arches }}
+        TEMP_DIR: ${{ runner.temp }}
+      run: |
+        set -euo pipefail
+        if command -v cygpath >/dev/null 2>&1; then
+          TEMP_DIR="$(cygpath -u "$TEMP_DIR")"
+        fi
+
+        PROP_VER=$(grep -m 1 -E '^version[[:space:]]*=[[:space:]]*"[0-9]+\.[0-9]+\.[0-9]+"' Cargo.toml | sed -E 's/.*"([0-9]+\.[0-9]+\.[0-9]+)".*/\1/' | tr -d '[:space:]\r' || echo "0.1.0")
+        LAST_TAG=$(git tag --list 'v[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname | head -n 1 | tr -d '\r' || true)
+        TAG_VER="${LAST_TAG#v}"
+
+        EXACT_CLEAN=$(printf '%s' "$INPUT_EXACT_VERSION" | tr -d '[:space:]\r' | sed 's/^v//')
+        if [ -n "$EXACT_CLEAN" ]; then
+          if [[ ! "$EXACT_CLEAN" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::exact_version debe tener formato SemVer X.Y.Z. Recibido: '$INPUT_EXACT_VERSION'"
+            exit 1
+          fi
+          NEW_VER="$EXACT_CLEAN"
+        else
+          PROP_IS_NEWER=false
+          if [ -n "$TAG_VER" ] && [ "$PROP_VER" != "$TAG_VER" ]; then
+            HIGHEST_CHECK=$(printf '%s\n%s\n' "$PROP_VER" "$TAG_VER" | sort -V | tail -n 1)
+            [ "$HIGHEST_CHECK" = "$PROP_VER" ] && PROP_IS_NEWER=true
+          fi
+
+          if [ "$EVENT_NAME" = "push" ] && [ "$PROP_IS_NEWER" = "true" ]; then
+            NEW_VER="$PROP_VER"
+          else
+            BASE_VER="$PROP_VER"
+            [ -n "$TAG_VER" ] && BASE_VER=$(printf '%s\n%s\n' "$PROP_VER" "$TAG_VER" | sort -V | tail -n 1)
+
+            if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "$INPUT_BUMP" != "auto" ]; then
+              RESOLVED_BUMP="$INPUT_BUMP"
+            else
+              COMMIT_RANGE="HEAD"
+              [ -n "$LAST_TAG" ] && COMMIT_RANGE="${LAST_TAG}..HEAD"
+              SUBJECTS=$(git log "${COMMIT_RANGE}" --fixed-strings --grep='chore(release):' --invert-grep --format='%s' | tr -d '\r' || true)
+              BODIES=$(git log "${COMMIT_RANGE}" --fixed-strings --grep='chore(release):' --invert-grep --format='%b' | tr -d '\r' || true)
+
+              if printf '%s\n' "$SUBJECTS" | grep -qiE '^[a-z0-9_-]+(\([^)]*\))?!:' || \
+                 printf '%s\n' "$BODIES" | grep -qiE '^BREAKING([ -]CHANGE)?:'; then
+                RESOLVED_BUMP="major"
+              elif printf '%s\n' "$SUBJECTS" | grep -qiE '^feat(\([^)]*\))?:'; then
+                RESOLVED_BUMP="minor"
+              else
+                RESOLVED_BUMP="patch"
+              fi
+            fi
+
+            IFS='.' read -r MAJOR MINOR PATCH <<< "$BASE_VER"
+            case "$RESOLVED_BUMP" in
+              major) MAJOR=$((MAJOR + 1)); MINOR=0; PATCH=0 ;;
+              minor) MINOR=$((MINOR + 1)); PATCH=0 ;;
+              *) PATCH=$((PATCH + 1)) ;;
+            esac
+            NEW_VER="${MAJOR}.${MINOR}.${PATCH}"
+          fi
+        fi
+
+        NEW_TAG="v${NEW_VER}"
+        if git rev-parse "refs/tags/${NEW_TAG}" >/dev/null 2>&1; then
+          echo "::error::El tag ${NEW_TAG} ya existe."
+          exit 1
+        fi
+
+        NOTES_RANGE="HEAD"
+        [ -n "$LAST_TAG" ] && NOTES_RANGE="${LAST_TAG}..HEAD"
+        RAW_NOTES=$(git log "${NOTES_RANGE}" --no-merges --fixed-strings --grep='chore(release):' --invert-grep --format='%s' | tr -d '\r' || true)
+        FEAT_LINES=""
+        FIX_LINES=""
+        while IFS= read -r line; do
+          [ -z "$line" ] && continue
+          case "$line" in
+            feat:*|feat\(*|feat!:*|feat\(*)
+              CLEAN=$(printf '%s' "$line" | sed -E 's/^feat(\([^)]*\))?!?:[[:space:]]*//')
+              CLEAN="$(printf '%s' "$CLEAN" | awk '{print toupper(substr($0,1,1)) substr($0,2)}')"
+              [ -n "$CLEAN" ] && FEAT_LINES="${FEAT_LINES}- ${CLEAN}"$'\n'
+              ;;
+            fix:*|fix\(*|fix!:*|ui:*|ui\(*|perf:*|perf\(*|refactor:*|refactor\(*)
+              CLEAN=$(printf '%s' "$line" | sed -E 's/^(fix|ui|perf|refactor)(\([^)]*\))?!?:[[:space:]]*//')
+              CLEAN="$(printf '%s' "$CLEAN" | awk '{print toupper(substr($0,1,1)) substr($0,2)}')"
+              [ -n "$CLEAN" ] && FIX_LINES="${FIX_LINES}- ${CLEAN}"$'\n'
+              ;;
+          esac
+        done <<< "$RAW_NOTES"
+
+        NOTES_FILE="${TEMP_DIR}/release_notes.md"
+        {
+          if [ -n "$FEAT_LINES" ]; then
+            echo "Novedades"
+            printf '%s\n' "$FEAT_LINES"
+          fi
+          if [ -n "$FIX_LINES" ]; then
+            echo "Mejoras y correcciones"
+            printf '%s\n' "$FIX_LINES"
+          fi
+          if [ -z "$FEAT_LINES" ] && [ -z "$FIX_LINES" ]; then
+            echo "Mejoras generales y correcciones de estabilidad en ${APP_NAME}."
+          fi
+        } > "$NOTES_FILE"
+
+        LARCH=",$(printf '%s' "$LINUX_ARCHES" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]'),"
+        RUN_X64="false"
+        RUN_ARM64="false"
+        printf '%s' "$LARCH" | grep -qE ',(x64|x86_64),' && RUN_X64="true"
+        printf '%s' "$LARCH" | grep -qE ',(arm64|aarch64),' && RUN_ARM64="true"
+
+        echo "should_run=true" >> "$GITHUB_OUTPUT"
+        echo "version=${NEW_VER}" >> "$GITHUB_OUTPUT"
+        echo "tag=${NEW_TAG}" >> "$GITHUB_OUTPUT"
+        echo "run_linux_x64=${RUN_X64}" >> "$GITHUB_OUTPUT"
+        echo "run_linux_arm64=${RUN_ARM64}" >> "$GITHUB_OUTPUT"
+
+    - name: Subir notas de release
+      uses: actions/upload-artifact@v4
+      with:
+        name: release-notes
+        path: ${{ runner.temp }}/release_notes.md
+        if-no-files-found: error

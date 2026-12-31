@@ -98,7 +98,7 @@ runs:
         fi
 
     - name: Compilar y empaquetar con script macOS personalizado
-      if: inputs.macos_build_script != ''
+      if: runner.os == 'macOS' && inputs.macos_build_script != ''
       shell: bash
       env:
         MACOS_BUILD_SCRIPT: ${{ inputs.macos_build_script }}
@@ -117,7 +117,7 @@ runs:
         done
 
     - name: Compilar y empaquetar DMG macOS (Silicon / Intel / Universal)
-      if: inputs.macos_build_script == ''
+      if: runner.os == 'macOS' && inputs.macos_build_script == ''
       shell: bash
       env:
         APP_NAME: ${{ inputs.app_name }}
@@ -238,6 +238,163 @@ runs:
         fi
         if [ "$WANT_INTEL" = "true" ]; then
           build_dmg "$X64_BIN" "${PREFIX}-${NEW_VER}-macos-intel.dmg"
+        fi
+
+        ls -lh "$OUT_DIR"
+
+    - name: Compilar y empaquetar macOS desde Linux (respaldo osxcross)
+      if: runner.os == 'Linux'
+      shell: bash
+      env:
+        APP_NAME: ${{ inputs.app_name }}
+        NEW_VER: ${{ inputs.version }}
+        BIN_NAME: ${{ inputs.binary_name }}
+        PREFIX: ${{ inputs.artifact_prefix }}
+        CARGO_ARGS: ${{ inputs.cargo_args }}
+        MACOS_ARCHES: ${{ inputs.macos_arches }}
+        BUNDLE_ID: ${{ inputs.macos_bundle_id }}
+        PLIST_TPL: ${{ inputs.macos_info_plist }}
+        ICON_PATH: ${{ inputs.macos_icon_path }}
+      run: |
+        set -euo pipefail
+        ROOT_DIR="$(pwd)"
+        OUT_DIR="$ROOT_DIR/dist"
+        mkdir -p "$OUT_DIR"
+        rm -f "$OUT_DIR"/*
+
+        if [ -n "${OSXCROSS_ROOT:-}" ] && [ -d "${OSXCROSS_ROOT}/target/bin" ]; then
+          export PATH="${OSXCROSS_ROOT}/target/bin:${PATH}"
+        fi
+
+        WANT_SILICON=false
+        WANT_INTEL=false
+        WANT_UNIVERSAL=false
+        IFS=',' read -ra TOKENS <<< "$(printf '%s' "$MACOS_ARCHES" | tr '[:upper:]' '[:lower:]')"
+        for raw in "${TOKENS[@]}"; do
+          t="$(printf '%s' "$raw" | tr -d '[:space:]')"
+          case "$t" in
+            silicon|arm64) WANT_SILICON=true ;;
+            intel|x64)     WANT_INTEL=true ;;
+            universal)     WANT_UNIVERSAL=true ;;
+          esac
+        done
+
+        NEED_ARM=false
+        NEED_X64=false
+        if [ "$WANT_SILICON" = "true" ] || [ "$WANT_UNIVERSAL" = "true" ]; then NEED_ARM=true; fi
+        if [ "$WANT_INTEL" = "true" ] || [ "$WANT_UNIVERSAL" = "true" ]; then NEED_X64=true; fi
+
+        if [ -z "$BUNDLE_ID" ]; then
+          SAFE_SLUG="$(printf '%s' "$PREFIX" | tr '[:upper:]' '[:lower:]' | tr -cd 'a-z0-9-')"
+          BUNDLE_ID="com.herozagastudios.${SAFE_SLUG}"
+        fi
+
+        if [ "$NEED_ARM" = "true" ]; then
+          ARM_CC="$(command -v oa64-clang || compgen -c aarch64-apple-darwin | grep -E -- '-clang$' | head -n 1 || true)"
+          if [ -z "$ARM_CC" ]; then
+            echo "::error::Falta toolchain osxcross (oa64-clang) en el runner Linux/UmbrelOS para compilar macOS Apple Silicon."
+            exit 1
+          fi
+          export CC_aarch64_apple_darwin="$ARM_CC"
+          export CARGO_TARGET_AARCH64_APPLE_DARWIN_LINKER="$ARM_CC"
+          echo "=== Cross-compilando macOS Apple Silicon con ${ARM_CC} ==="
+          cargo build --release --target aarch64-apple-darwin ${CARGO_ARGS}
+        fi
+
+        if [ "$NEED_X64" = "true" ]; then
+          X64_CC="$(command -v o64-clang || compgen -c x86_64-apple-darwin | grep -E -- '-clang$' | head -n 1 || true)"
+          if [ -z "$X64_CC" ]; then
+            echo "::error::Falta toolchain osxcross (o64-clang) en el runner Linux/UmbrelOS para compilar macOS Intel."
+            exit 1
+          fi
+          export CC_x86_64_apple_darwin="$X64_CC"
+          export CARGO_TARGET_X86_64_APPLE_DARWIN_LINKER="$X64_CC"
+          echo "=== Cross-compilando macOS Intel con ${X64_CC} ==="
+          cargo build --release --target x86_64-apple-darwin ${CARGO_ARGS}
+        fi
+
+        ARM_BIN="$ROOT_DIR/target/aarch64-apple-darwin/release/$BIN_NAME"
+        X64_BIN="$ROOT_DIR/target/x86_64-apple-darwin/release/$BIN_NAME"
+
+        STAGE="$(mktemp -d)"
+        trap 'rm -rf "$STAGE"' EXIT
+
+        build_bundle_linux() {
+          local bin_src="$1"
+          local base_name="$2"
+          local work_dir="$STAGE/work_$base_name"
+          local app_dir="$work_dir/$APP_NAME.app"
+          local dmg_stage="$work_dir/dmg"
+
+          rm -rf "$work_dir"
+          mkdir -p "$app_dir/Contents/MacOS" "$app_dir/Contents/Resources" "$dmg_stage"
+
+          cp "$bin_src" "$app_dir/Contents/MacOS/$BIN_NAME"
+          chmod +x "$app_dir/Contents/MacOS/$BIN_NAME"
+
+          if [ -f "$ROOT_DIR/$PLIST_TPL" ]; then
+            sed \
+              -e "s|__APP_NAME__|$APP_NAME|g" \
+              -e "s|__BIN_NAME__|$BIN_NAME|g" \
+              -e "s|__BUNDLE_ID__|$BUNDLE_ID|g" \
+              -e "s|__APP_VERSION__|$NEW_VER|g" \
+              "$ROOT_DIR/$PLIST_TPL" > "$app_dir/Contents/Info.plist"
+          else
+            cat > "$app_dir/Contents/Info.plist" <<EOF
+        <?xml version="1.0" encoding="UTF-8"?>
+        <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+        <plist version="1.0">
+        <dict>
+          <key>CFBundleName</key><string>${APP_NAME}</string>
+          <key>CFBundleDisplayName</key><string>${APP_NAME}</string>
+          <key>CFBundleIdentifier</key><string>${BUNDLE_ID}</string>
+          <key>CFBundleVersion</key><string>${NEW_VER}</string>
+          <key>CFBundleShortVersionString</key><string>${NEW_VER}</string>
+          <key>CFBundleExecutable</key><string>${BIN_NAME}</string>
+          <key>CFBundlePackageType</key><string>APPL</string>
+          <key>CFBundleIconFile</key><string>AppIcon</string>
+          <key>NSHighResolutionCapable</key><true/>
+        </dict>
+        </plist>
+        EOF
+          fi
+
+          if [ -f "$ROOT_DIR/$ICON_PATH" ]; then
+            cp "$ROOT_DIR/$ICON_PATH" "$app_dir/Contents/Resources/AppIcon.icns"
+          fi
+
+          if command -v rcodesign >/dev/null 2>&1; then
+            rcodesign sign "$app_dir" >/dev/null 2>&1 || true
+          fi
+
+          cp -R "$app_dir" "$dmg_stage/"
+          ln -s /Applications "$dmg_stage/Applications"
+
+          if command -v genisoimage >/dev/null 2>&1 && command -v dmg >/dev/null 2>&1; then
+            local iso_tmp="$work_dir/uncompressed.iso"
+            genisoimage -V "$APP_NAME" -D -R -apple -no-pad -o "$iso_tmp" "$dmg_stage" >/dev/null
+            dmg dmg "$iso_tmp" "$OUT_DIR/${base_name}.dmg" >/dev/null
+          else
+            echo "::warning::No se encontraron genisoimage + dmg (libdmg-hfsplus); empaquetando ${base_name}.app.tar.gz como respaldo."
+            tar -C "$work_dir" -czf "$OUT_DIR/${base_name}.app.tar.gz" "$APP_NAME.app"
+          fi
+        }
+
+        if [ "$WANT_UNIVERSAL" = "true" ]; then
+          LIPO_BIN="$(command -v llvm-lipo || command -v lipo || compgen -c | grep -E 'apple-darwin.*-lipo$' | head -n 1 || true)"
+          if [ -z "$LIPO_BIN" ]; then
+            echo "::error::Se requiere llvm-lipo o lipo (osxcross) para generar binario macOS Universal."
+            exit 1
+          fi
+          UNIV_BIN="$STAGE/$BIN_NAME-universal"
+          "$LIPO_BIN" -create "$ARM_BIN" "$X64_BIN" -output "$UNIV_BIN"
+          build_bundle_linux "$UNIV_BIN" "${PREFIX}-${NEW_VER}-macos"
+        fi
+        if [ "$WANT_SILICON" = "true" ]; then
+          build_bundle_linux "$ARM_BIN" "${PREFIX}-${NEW_VER}-macos-silicon"
+        fi
+        if [ "$WANT_INTEL" = "true" ]; then
+          build_bundle_linux "$X64_BIN" "${PREFIX}-${NEW_VER}-macos-intel"
         fi
 
         ls -lh "$OUT_DIR"
