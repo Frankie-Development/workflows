@@ -1,0 +1,264 @@
+name: "Rust Build Linux (AppImage + .deb + .tar.gz)"
+description: "Compila binario Rust en Linux (x64 o arm64), genera los formatos solicitados (AppImage, deb, tar.gz) y sube el artifact packages-linux-<arch>."
+
+inputs:
+  app_name:
+    description: "Nombre visible de la app"
+    required: true
+  version:
+    description: "Versión SemVer X.Y.Z calculada en prepare"
+    required: true
+  binary_name:
+    description: "Nombre del binario de Cargo"
+    required: true
+  artifact_prefix:
+    description: "Prefijo de los archivos generados"
+    required: true
+  arch:
+    description: "Arquitectura Linux: x64 o arm64"
+    required: true
+  cargo_args:
+    description: "Argumentos extra para cargo build --release"
+    required: false
+    default: ""
+  linux_formats:
+    description: "Formatos a generar (coma-separados): tar.gz, deb, appimage"
+    required: false
+    default: "tar.gz,deb,appimage"
+  linux_apt_packages:
+    description: "Paquetes apt de sistema necesarios para compilar (por defecto dependencias egui/eframe/rfd)"
+    required: false
+    default: "libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxkbcommon-dev libssl-dev libgtk-3-dev libatk1.0-dev pkg-config"
+  linux_desktop_template:
+    description: "Ruta opcional a app.desktop.template"
+    required: false
+    default: "packaging/linux/app.desktop.template"
+  linux_icon_path:
+    description: "Ruta opcional al ícono SVG"
+    required: false
+    default: "assets/icons/app/app.svg"
+  linux_description:
+    description: "Descripción corta para el paquete .deb y .desktop"
+    required: false
+    default: "Aplicación nativa Rust (HeroZaGa Studios)"
+  linux_maintainer:
+    description: "Maintainer para DEBIAN/control"
+    required: false
+    default: "HeroZaGa Studios <contact@herozagastudios.dev>"
+  linux_build_script:
+    description: "Script bash personalizado opcional (ej. scripts/build-linux.sh)"
+    required: false
+    default: ""
+  github_token:
+    description: "Token para checkout"
+    required: true
+
+runs:
+  using: "composite"
+  steps:
+    - name: Checkout main
+      uses: actions/checkout@v4
+      with:
+        ref: main
+        token: ${{ inputs.github_token }}
+
+    - name: Sincronizar versión en Cargo.toml (workspace temporal)
+      shell: bash
+      env:
+        NEW_VER: ${{ inputs.version }}
+        TEMP_DIR: ${{ runner.temp }}
+      run: |
+        set -euo pipefail
+        awk -v ver="$NEW_VER" '
+          !done && /^version[[:space:]]*=[[:space:]]*"[0-9]+\.[0-9]+\.[0-9]+"/ {
+            sub(/"[0-9]+\.[0-9]+\.[0-9]+"/, "\"" ver "\"")
+            done = 1
+          }
+          { print }
+        ' Cargo.toml > "${TEMP_DIR}/Cargo.toml.new"
+        mv "${TEMP_DIR}/Cargo.toml.new" Cargo.toml
+
+    - name: Instalar dependencias de sistema Linux
+      if: inputs.linux_apt_packages != ''
+      shell: bash
+      env:
+        APT_PKGS: ${{ inputs.linux_apt_packages }}
+      run: |
+        set -euo pipefail
+        sudo apt-get update
+        sudo apt-get install -y ${APT_PKGS}
+
+    - name: Asegurar appimagetool si se requiere AppImage
+      shell: bash
+      env:
+        ARCH_ARG: ${{ inputs.arch }}
+        LINUX_FORMATS: ${{ inputs.linux_formats }}
+        LINUX_BUILD_SCRIPT: ${{ inputs.linux_build_script }}
+      run: |
+        set -euo pipefail
+        NEED_APPIMAGE=false
+        if [ -n "$LINUX_BUILD_SCRIPT" ]; then
+          NEED_APPIMAGE=true
+        elif printf ',%s,' "$(printf '%s' "$LINUX_FORMATS" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')" | grep -q ',appimage,'; then
+          NEED_APPIMAGE=true
+        fi
+        if [ "$NEED_APPIMAGE" = "true" ] && ! command -v appimagetool >/dev/null 2>&1; then
+          case "$ARCH_ARG" in
+            arm64|aarch64) TOOL_ARCH="aarch64" ;;
+            *)             TOOL_ARCH="x86_64" ;;
+          esac
+          URL="https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-${TOOL_ARCH}.AppImage"
+          sudo curl -fsSL "$URL" -o /usr/local/bin/appimagetool
+          sudo chmod +x /usr/local/bin/appimagetool
+        fi
+
+    - name: Compilar y empaquetar con script Linux personalizado
+      if: inputs.linux_build_script != ''
+      shell: bash
+      env:
+        LINUX_BUILD_SCRIPT: ${{ inputs.linux_build_script }}
+        ARCH_ARG: ${{ inputs.arch }}
+        APPIMAGE_EXTRACT_AND_RUN: "1"
+      run: |
+        set -euo pipefail
+        chmod +x "$LINUX_BUILD_SCRIPT"
+        "$LINUX_BUILD_SCRIPT" "$ARCH_ARG"
+        mkdir -p dist
+        rm -f dist/*
+        for f in target/packages/*; do
+          [ -f "$f" ] || continue
+          case "$(basename "$f")" in
+            SHA256SUMS*) continue ;;
+            *) cp "$f" dist/ ;;
+          esac
+        done
+
+    - name: Compilar y empaquetar Linux (tar.gz / deb / AppImage)
+      if: inputs.linux_build_script == ''
+      shell: bash
+      env:
+        APP_NAME: ${{ inputs.app_name }}
+        NEW_VER: ${{ inputs.version }}
+        BIN_NAME: ${{ inputs.binary_name }}
+        PREFIX: ${{ inputs.artifact_prefix }}
+        ARCH_ARG: ${{ inputs.arch }}
+        CARGO_ARGS: ${{ inputs.cargo_args }}
+        LINUX_FORMATS: ${{ inputs.linux_formats }}
+        DESKTOP_TPL: ${{ inputs.linux_desktop_template }}
+        ICON_PATH: ${{ inputs.linux_icon_path }}
+        APP_DESC: ${{ inputs.linux_description }}
+        MAINTAINER: ${{ inputs.linux_maintainer }}
+        APPIMAGE_EXTRACT_AND_RUN: "1"
+      run: |
+        set -euo pipefail
+        ROOT_DIR="$(pwd)"
+        OUT_DIR="$ROOT_DIR/dist"
+        mkdir -p "$OUT_DIR"
+        rm -f "$OUT_DIR"/*
+
+        case "$ARCH_ARG" in
+          arm64|aarch64)
+            TARGET="aarch64-unknown-linux-gnu"
+            DEB_ARCH="arm64"
+            APPIMAGE_ARCH="aarch64"
+            ARCH_LABEL="arm64"
+            ;;
+          *)
+            TARGET="x86_64-unknown-linux-gnu"
+            DEB_ARCH="amd64"
+            APPIMAGE_ARCH="x86_64"
+            ARCH_LABEL="x64"
+            ;;
+        esac
+
+        rustup target add "$TARGET"
+        echo "=== Compilando Linux $ARCH_LABEL ($TARGET) ==="
+        cargo build --release --target "$TARGET" ${CARGO_ARGS}
+        BIN_PATH="$ROOT_DIR/target/$TARGET/release/$BIN_NAME"
+        [ -f "$BIN_PATH" ] || { echo "::error::No se encontró $BIN_PATH"; exit 1; }
+
+        STAGE="$(mktemp -d)"
+        trap 'rm -rf "$STAGE"' EXIT
+
+        APP_SLUG="$(printf '%s' "$PREFIX" | tr '[:upper:]' '[:lower:]')"
+        render_desktop() {
+          if [ -f "$ROOT_DIR/$DESKTOP_TPL" ]; then
+            sed \
+              -e "s|__APP_NAME__|$APP_NAME|g" \
+              -e "s|__APP_DESC__|$APP_DESC|g" \
+              -e "s|__BIN_NAME__|$BIN_NAME|g" \
+              -e "s|__APP_SLUG__|$APP_SLUG|g" \
+              "$ROOT_DIR/$DESKTOP_TPL"
+          else
+            cat <<EOF
+        [Desktop Entry]
+        Type=Application
+        Name=${APP_NAME}
+        Comment=${APP_DESC}
+        Exec=${BIN_NAME}
+        Icon=${APP_SLUG}
+        Categories=Utility;
+        Terminal=false
+        EOF
+          fi
+        }
+
+        FMTS=",$(printf '%s' "$LINUX_FORMATS" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]'),"
+
+        if printf '%s' "$FMTS" | grep -q ',tar.gz,'; then
+          PORT_DIR="$STAGE/${PREFIX}-${NEW_VER}-linux-${ARCH_LABEL}"
+          mkdir -p "$PORT_DIR"
+          cp "$BIN_PATH" "$PORT_DIR/$BIN_NAME"
+          chmod +x "$PORT_DIR/$BIN_NAME"
+          printf "portable=1\n" > "$PORT_DIR/portable.txt"
+          tar -C "$STAGE" -czf "$OUT_DIR/${PREFIX}-${NEW_VER}-linux-${ARCH_LABEL}-portable.tar.gz" "$(basename "$PORT_DIR")"
+        fi
+
+        if printf '%s' "$FMTS" | grep -q ',deb,' && command -v dpkg-deb >/dev/null 2>&1; then
+          DEB_DIR="$STAGE/deb"
+          mkdir -p "$DEB_DIR/DEBIAN" "$DEB_DIR/usr/bin" "$DEB_DIR/usr/share/applications" "$DEB_DIR/usr/share/icons/hicolor/scalable/apps"
+          cp "$BIN_PATH" "$DEB_DIR/usr/bin/$BIN_NAME"
+          chmod 755 "$DEB_DIR/usr/bin/$BIN_NAME"
+          render_desktop > "$DEB_DIR/usr/share/applications/${APP_SLUG}.desktop"
+          if [ -f "$ROOT_DIR/$ICON_PATH" ]; then
+            cp "$ROOT_DIR/$ICON_PATH" "$DEB_DIR/usr/share/icons/hicolor/scalable/apps/${APP_SLUG}.svg"
+          fi
+          cat > "$DEB_DIR/DEBIAN/control" <<EOF
+        Package: ${APP_SLUG}
+        Version: ${NEW_VER}
+        Section: utils
+        Priority: optional
+        Architecture: ${DEB_ARCH}
+        Maintainer: ${MAINTAINER}
+        Description: ${APP_NAME}
+         ${APP_DESC}
+        EOF
+          dpkg-deb --build --root-owner-group "$DEB_DIR" "$OUT_DIR/${PREFIX}-${NEW_VER}-linux-${ARCH_LABEL}.deb" >/dev/null
+        fi
+
+        if printf '%s' "$FMTS" | grep -q ',appimage,' && command -v appimagetool >/dev/null 2>&1; then
+          APPDIR="$STAGE/${APP_SLUG}.AppDir"
+          mkdir -p "$APPDIR/usr/bin"
+          cp "$BIN_PATH" "$APPDIR/usr/bin/$BIN_NAME"
+          chmod 755 "$APPDIR/usr/bin/$BIN_NAME"
+          render_desktop > "$APPDIR/${APP_SLUG}.desktop"
+          if [ -f "$ROOT_DIR/$ICON_PATH" ]; then
+            cp "$ROOT_DIR/$ICON_PATH" "$APPDIR/${APP_SLUG}.svg"
+          fi
+          cat > "$APPDIR/AppRun" <<EOF
+        #!/bin/sh
+        HERE="\$(dirname "\$(readlink -f "\$0")")"
+        exec "\$HERE/usr/bin/${BIN_NAME}" "\$@"
+        EOF
+          chmod +x "$APPDIR/AppRun"
+          ARCH="$APPIMAGE_ARCH" appimagetool "$APPDIR" "$OUT_DIR/${PREFIX}-${NEW_VER}-linux-${ARCH_LABEL}-portable.AppImage" >/dev/null
+        fi
+
+        ls -lh "$OUT_DIR"
+
+    - name: Subir artefactos Linux
+      uses: actions/upload-artifact@v4
+      with:
+        name: packages-linux-${{ inputs.arch }}
+        path: dist/*
+        if-no-files-found: error

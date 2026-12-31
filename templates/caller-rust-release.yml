@@ -22,7 +22,7 @@ on:
         default: ""
         type: string
       runner_target:
-        description: "Runner destino (auto = salud -> windows-latest -> windows-2022 -> local)"
+        description: "Runner destino Windows (auto = salud -> windows-latest -> windows-2022 -> local)"
         required: false
         default: "auto"
         type: choice
@@ -41,9 +41,26 @@ jobs:
     with:
       app_name: "MiAppRust"
       binary_name: "mi-app-rust"
-      artifact_prefix: "MiAppRust"
+      artifact_prefix: "mi-app-rust"
       bump: ${{ github.event.inputs.bump || 'auto' }}
       exact_version: ${{ github.event.inputs.exact_version || '' }}
       runner_target: ${{ github.event.inputs.runner_target || 'auto' }}
+
+      # --- Windows (opcional: descomentar para splits Inno Setup 7 + Portable Universal) ---
+      # enable_windows: true
+      # inno_iss_path: "packaging/windows/installer.iss"
+      # inno_arches: "x64,x86,arm64,universal"
+      # portable_universal: true
+      # portable_universal_arch: "x86"
+
+      # --- macOS (opcional: descomentar para activar .dmg Silicon / Intel / Universal) ---
+      # enable_macos: true
+      # macos_arches: "silicon,intel,universal"
+      # macos_bundle_id: "com.herozagastudios.mi-app-rust"
+
+      # --- Linux (opcional: descomentar para activar x64 / arm64 · AppImage / .deb / .tar.gz) ---
+      # enable_linux: true
+      # linux_arches: "x64,arm64"
+      # linux_formats: "tar.gz,deb,appimage"
     secrets:
       RELEASES_REPO_TOKEN: ${{ secrets.RELEASES_REPO_TOKEN }}

@@ -23,6 +23,26 @@ inputs:
     description: "Argumentos extra para cargo build --release"
     required: false
     default: ""
+  inno_iss_path:
+    description: "Ruta opcional al script Inno Setup 7 (.iss), ej. packaging/windows/installer.iss"
+    required: false
+    default: ""
+  inno_arches:
+    description: "Splits de instaladores Inno a generar (coma-separados): x64, x86, arm64, universal"
+    required: false
+    default: "x64,x86,arm64,universal"
+  portable_universal:
+    description: "Generar un único ZIP portable universal (1 solo .exe en raíz + portable.txt)"
+    required: false
+    default: "true"
+  portable_universal_arch:
+    description: "Arquitectura del .exe único dentro del portable universal (x86 o x64)"
+    required: false
+    default: "x86"
+  windows_build_script:
+    description: "Script PowerShell personalizado opcional (ej. scripts/build-windows.ps1) que genera artefactos en target/packages/"
+    required: false
+    default: ""
   releases_repo:
     description: "Repositorio público opcional owner/repo para publicar los binarios"
     required: false
@@ -174,7 +194,206 @@ runs:
         echo "tag=${NEW_TAG}" >> "$GITHUB_OUTPUT"
         echo "notes_file=${NOTES_FILE}" >> "$GITHUB_OUTPUT"
 
-    - name: Compilar Release con Cargo
+    - name: Asegurar Inno Setup 7 y targets Rust (Windows multi-arch)
+      if: runner.os == 'Windows' && (inputs.inno_iss_path != '' || inputs.windows_build_script != '')
+      shell: pwsh
+      env:
+        INNO_ARCHES: ${{ inputs.inno_arches }}
+        PORTABLE_UNIVERSAL: ${{ inputs.portable_universal }}
+        PORTABLE_UNIVERSAL_ARCH: ${{ inputs.portable_universal_arch }}
+        WINDOWS_BUILD_SCRIPT: ${{ inputs.windows_build_script }}
+      run: |
+        $ErrorActionPreference = "Stop"
+
+        # 1. Asegurar Inno Setup 7 (ISCC.exe)
+        $innoDirs = @(
+          (Join-Path $env:ProgramFiles "Inno Setup 7"),
+          (Join-Path ${env:ProgramFiles(x86)} "Inno Setup 7"),
+          (Join-Path $env:LOCALAPPDATA "Programs\Inno Setup 7")
+        )
+        $found = $innoDirs | Where-Object { $_ -and (Test-Path (Join-Path $_ "ISCC.exe")) } | Select-Object -First 1
+        if (-not $found -and -not (Get-Command "ISCC.exe" -ErrorAction SilentlyContinue)) {
+          Write-Host "Instalando Inno Setup 7..."
+          $url = "https://github.com/jrsoftware/issrc/releases/download/is-7_1_1/innosetup-7.1.1-x64.exe"
+          $installer = Join-Path $env:TEMP "innosetup-7-x64.exe"
+          Invoke-WebRequest -Uri $url -OutFile $installer
+          $proc = Start-Process -FilePath $installer -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/SP-", "/ALLUSERS" -Wait -PassThru
+          Remove-Item -LiteralPath $installer -Force -ErrorAction SilentlyContinue
+          if ($proc.ExitCode -ne 0) { throw "Inno Setup 7 installer failed ($($proc.ExitCode))" }
+        }
+
+        # 2. Instalar solo los targets Rust necesarios
+        $tripleMap = @{
+          "x64"   = "x86_64-pc-windows-msvc"
+          "x86"   = "i686-pc-windows-msvc"
+          "arm64" = "aarch64-pc-windows-msvc"
+        }
+        $needed = New-Object System.Collections.Generic.HashSet[string]
+        if ($env:WINDOWS_BUILD_SCRIPT) {
+          @("x64", "x86", "arm64") | ForEach-Object { [void]$needed.Add($tripleMap[$_]) }
+        } else {
+          $tokens = ($env:INNO_ARCHES -split ",") | ForEach-Object { $_.Trim().ToLowerInvariant() } | Where-Object { $_ }
+          foreach ($t in $tokens) {
+            if ($t -eq "universal") {
+              @("x64", "x86", "arm64") | ForEach-Object { [void]$needed.Add($tripleMap[$_]) }
+            } elseif ($tripleMap.ContainsKey($t)) {
+              [void]$needed.Add($tripleMap[$t])
+            }
+          }
+          if ($env:PORTABLE_UNIVERSAL -eq "true") {
+            $pArch = $env:PORTABLE_UNIVERSAL_ARCH.Trim().ToLowerInvariant()
+            if ($tripleMap.ContainsKey($pArch)) { [void]$needed.Add($tripleMap[$pArch]) }
+          }
+        }
+        if ($needed.Count -gt 0) {
+          Write-Host "Asegurando targets Rust: $($needed -join ', ')"
+          rustup target add @($needed)
+          if ($LASTEXITCODE -ne 0) { throw "Fallo rustup target add" }
+        }
+
+    - name: Compilar y empaquetar con script Windows personalizado
+      if: runner.os == 'Windows' && inputs.windows_build_script != ''
+      shell: pwsh
+      env:
+        WINDOWS_BUILD_SCRIPT: ${{ inputs.windows_build_script }}
+      run: |
+        $ErrorActionPreference = "Stop"
+        if (-not (Test-Path -LiteralPath $env:WINDOWS_BUILD_SCRIPT)) {
+          throw "No se encontró el script Windows: $($env:WINDOWS_BUILD_SCRIPT)"
+        }
+        & $env:WINDOWS_BUILD_SCRIPT -Strict
+        if ($LASTEXITCODE -ne 0) { throw "Falló $($env:WINDOWS_BUILD_SCRIPT) ($LASTEXITCODE)" }
+        New-Item -ItemType Directory -Path "dist" -Force | Out-Null
+        Get-ChildItem -Path "dist" -File -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
+        Get-ChildItem -Path "target\packages" -File | Where-Object { $_.Name -notlike "SHA256SUMS*" } | ForEach-Object {
+          Copy-Item -LiteralPath $_.FullName -Destination (Join-Path "dist" $_.Name) -Force
+        }
+
+    - name: Compilar y empaquetar con Inno Setup 7 + Portable Universal (Windows)
+      if: runner.os == 'Windows' && inputs.windows_build_script == '' && inputs.inno_iss_path != ''
+      shell: pwsh
+      env:
+        BINARY_NAME: ${{ inputs.binary_name }}
+        ARTIFACT_PREFIX: ${{ inputs.artifact_prefix }}
+        CARGO_ARGS: ${{ inputs.cargo_args }}
+        INNO_ISS_PATH: ${{ inputs.inno_iss_path }}
+        INNO_ARCHES: ${{ inputs.inno_arches }}
+        PORTABLE_UNIVERSAL: ${{ inputs.portable_universal }}
+        PORTABLE_UNIVERSAL_ARCH: ${{ inputs.portable_universal_arch }}
+        NEW_VER: ${{ steps.calc_version.outputs.version }}
+      run: |
+        $ErrorActionPreference = "Stop"
+        $RootDir = (Get-Location).Path
+        $OutDir = Join-Path $RootDir "dist"
+        $IssPath = Join-Path $RootDir $env:INNO_ISS_PATH
+        if (-not (Test-Path -LiteralPath $IssPath)) {
+          throw "No se encontró el script Inno Setup: $IssPath"
+        }
+
+        function Get-InnoCompiler {
+          $candidates = @(
+            (Join-Path $env:ProgramFiles "Inno Setup 7\ISCC.exe"),
+            (Join-Path ${env:ProgramFiles(x86)} "Inno Setup 7\ISCC.exe"),
+            (Join-Path $env:LOCALAPPDATA "Programs\Inno Setup 7\ISCC.exe")
+          )
+          foreach ($c in $candidates) {
+            if ($c -and (Test-Path -LiteralPath $c)) { return $c }
+          }
+          $cmd = Get-Command "ISCC.exe" -ErrorAction SilentlyContinue
+          if ($cmd) { return $cmd.Source }
+          throw "No se encontró Inno Setup 7 (ISCC.exe)."
+        }
+
+        $Iscc = Get-InnoCompiler
+        New-Item -ItemType Directory -Path $OutDir -Force | Out-Null
+        Get-ChildItem -Path $OutDir -File -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
+
+        $tripleMap = @{
+          "x64"   = "x86_64-pc-windows-msvc"
+          "x86"   = "i686-pc-windows-msvc"
+          "arm64" = "aarch64-pc-windows-msvc"
+        }
+
+        $reqTokens = ($env:INNO_ARCHES -split ",") | ForEach-Object { $_.Trim().ToLowerInvariant() } | Where-Object { $_ }
+        $wantUniversal = $reqTokens -contains "universal"
+        $wantPortable = ($env:PORTABLE_UNIVERSAL -eq "true")
+        $portableArch = $env:PORTABLE_UNIVERSAL_ARCH.Trim().ToLowerInvariant()
+        if (-not $tripleMap.ContainsKey($portableArch)) { $portableArch = "x86" }
+
+        $archesToBuild = New-Object System.Collections.Generic.List[string]
+        foreach ($a in @("x64", "x86", "arm64")) {
+          if ($wantUniversal -or ($reqTokens -contains $a) -or ($wantPortable -and $portableArch -eq $a)) {
+            $archesToBuild.Add($a)
+          }
+        }
+
+        $extraArgs = @()
+        if ($env:CARGO_ARGS -and $env:CARGO_ARGS.Trim().Length -gt 0) {
+          $extraArgs = ($env:CARGO_ARGS.Trim() -split "\s+")
+        }
+
+        $MainExeName = "$($env:BINARY_NAME).exe"
+        $Payloads = @{}
+        foreach ($a in $archesToBuild) {
+          $triple = $tripleMap[$a]
+          Write-Host "Compilando $a ($triple)..."
+          & cargo build --release --target $triple @extraArgs
+          if ($LASTEXITCODE -ne 0) { throw "Falló cargo build --release --target $triple" }
+          $exePath = Join-Path $RootDir "target\$triple\release\$MainExeName"
+          if (-not (Test-Path -LiteralPath $exePath)) {
+            throw "No se encontró el binario compilado: $exePath"
+          }
+          $Payloads[$a] = $exePath
+        }
+
+        $Ver = $env:NEW_VER
+        $NumVer = ($Ver -split '-')[0]
+        $Prefix = $env:ARTIFACT_PREFIX
+
+        # 1. Instaladores Inno Setup 7 por arquitectura solicitada (x64, x86, arm64)
+        foreach ($a in @("x64", "x86", "arm64")) {
+          if (($reqTokens -contains $a) -and $Payloads.ContainsKey($a)) {
+            Write-Host "Empaquetando instalador Inno ($a)..."
+            & $Iscc "/Q" "/DAppVersion=$NumVer" "/DArch=$a" "/DUniversalMode=0" `
+              "/DPayloadExe=$($Payloads[$a])" `
+              "/DOutputDir=$OutDir" `
+              "/DOutputBaseFilename=$Prefix-$Ver-windows-$a-setup" `
+              $IssPath
+            if ($LASTEXITCODE -ne 0) { throw "Falló ISCC ($a)" }
+          }
+        }
+
+        # 2. Instalador Inno Setup 7 Universal (x64 + x86 + arm64 con auto-detección)
+        if ($wantUniversal -and $Payloads.ContainsKey("x64") -and $Payloads.ContainsKey("x86") -and $Payloads.ContainsKey("arm64")) {
+          Write-Host "Empaquetando instalador Inno (Universal)..."
+          & $Iscc "/Q" "/DAppVersion=$NumVer" "/DUniversalMode=1" `
+            "/DPayloadExeX64=$($Payloads['x64'])" `
+            "/DPayloadExeX86=$($Payloads['x86'])" `
+            "/DPayloadExeArm64=$($Payloads['arm64'])" `
+            "/DOutputDir=$OutDir" `
+            "/DOutputBaseFilename=$Prefix-$Ver-windows-setup" `
+            $IssPath
+          if ($LASTEXITCODE -ne 0) { throw "Falló ISCC (Universal)" }
+        }
+
+        # 3. Portable Universal (1 único .exe en la raíz del ZIP + portable.txt, sin carpetas divididas)
+        if ($wantPortable -and $Payloads.ContainsKey($portableArch)) {
+          Write-Host "Empaquetando Portable Universal ($portableArch -> 1 solo .exe)..."
+          $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
+          $stage = Join-Path ([System.IO.Path]::GetTempPath()) ("pkg_portable_" + [guid]::NewGuid().ToString("N"))
+          New-Item -ItemType Directory -Path $stage -Force | Out-Null
+          try {
+            Copy-Item -LiteralPath $Payloads[$portableArch] -Destination (Join-Path $stage $MainExeName) -Force
+            [System.IO.File]::WriteAllText((Join-Path $stage "portable.txt"), "portable=1`n", $utf8NoBom)
+            $zipDest = Join-Path $OutDir "$Prefix-$Ver-windows-portable.zip"
+            Compress-Archive -Path (Join-Path $stage "*") -DestinationPath $zipDest -CompressionLevel Optimal -Force
+          } finally {
+            Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue
+          }
+        }
+
+    - name: Compilar Release con Cargo (modo simple sin Inno)
+      if: runner.os != 'Windows' || (inputs.windows_build_script == '' && inputs.inno_iss_path == '')
       shell: bash
       env:
         CARGO_ARGS: ${{ inputs.cargo_args }}
@@ -182,8 +401,8 @@ runs:
         set -euo pipefail
         cargo build --release ${CARGO_ARGS}
 
-    - name: Empaquetar artefacto y generar SHA256SUMS.txt
-      id: package
+    - name: Empaquetar artefacto simple (sin Inno)
+      if: runner.os != 'Windows' || (inputs.windows_build_script == '' && inputs.inno_iss_path == '')
       shell: bash
       env:
         BINARY_NAME: ${{ inputs.binary_name }}
@@ -206,12 +425,18 @@ runs:
           tar -czf "$ARCHIVE" -C target/release "$BINARY_NAME"
         fi
 
+    - name: Generar SHA256SUMS.txt consolidado
+      id: package
+      shell: bash
+      run: |
+        set -euo pipefail
         (
           cd dist
+          rm -f SHA256SUMS*.txt
           sha256sum * > SHA256SUMS.txt
           ls -lh
+          cat SHA256SUMS.txt
         )
-        echo "archive=${ARCHIVE}" >> "$GITHUB_OUTPUT"
 
     - name: Confirmar versión, crear tag y sincronizar develop (solo tras build exitoso)
       shell: bash
