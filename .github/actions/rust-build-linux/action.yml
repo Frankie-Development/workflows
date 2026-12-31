@@ -85,8 +85,15 @@ runs:
         APT_PKGS: ${{ inputs.linux_apt_packages }}
       run: |
         set -euo pipefail
-        sudo apt-get update
-        sudo apt-get install -y ${APT_PKGS}
+        if [ "$(id -u)" -eq 0 ]; then
+          apt-get update
+          apt-get install -y ${APT_PKGS}
+        elif command -v sudo >/dev/null 2>&1 && sudo -n true 2>/dev/null; then
+          sudo apt-get update
+          sudo apt-get install -y ${APT_PKGS}
+        else
+          echo "::warning::Runner self-hosted sin sudo sin contraseña; omitiendo apt-get install (asegúrate de tener instaladas: ${APT_PKGS})."
+        fi
 
     - name: Asegurar appimagetool si se requiere AppImage
       shell: bash
@@ -94,6 +101,7 @@ runs:
         ARCH_ARG: ${{ inputs.arch }}
         LINUX_FORMATS: ${{ inputs.linux_formats }}
         LINUX_BUILD_SCRIPT: ${{ inputs.linux_build_script }}
+        TEMP_DIR: ${{ runner.temp }}
       run: |
         set -euo pipefail
         NEED_APPIMAGE=false
@@ -108,8 +116,18 @@ runs:
             *)             TOOL_ARCH="x86_64" ;;
           esac
           URL="https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-${TOOL_ARCH}.AppImage"
-          sudo curl -fsSL "$URL" -o /usr/local/bin/appimagetool
-          sudo chmod +x /usr/local/bin/appimagetool
+          if [ "$(id -u)" -eq 0 ]; then
+            curl -fsSL "$URL" -o /usr/local/bin/appimagetool
+            chmod +x /usr/local/bin/appimagetool
+          elif command -v sudo >/dev/null 2>&1 && sudo -n true 2>/dev/null; then
+            sudo curl -fsSL "$URL" -o /usr/local/bin/appimagetool
+            sudo chmod +x /usr/local/bin/appimagetool
+          else
+            mkdir -p "${TEMP_DIR}/bin"
+            curl -fsSL "$URL" -o "${TEMP_DIR}/bin/appimagetool"
+            chmod +x "${TEMP_DIR}/bin/appimagetool"
+            echo "${TEMP_DIR}/bin" >> "$GITHUB_PATH"
+          fi
         fi
 
     - name: Compilar y empaquetar con script Linux personalizado

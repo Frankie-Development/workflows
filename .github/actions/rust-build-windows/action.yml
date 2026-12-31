@@ -1,5 +1,5 @@
-name: "Rust Build Windows (Inno Setup 7 + Portable Universal)"
-description: "Compila binario(s) Rust en Windows, genera splits de instaladores Inno Setup 7 (x64, x86, arm64, universal) + Portable Universal (1 solo .exe) o ZIP simple, y sube el artifact packages-windows."
+name: "Rust Build Windows (Inno Setup 7 + Portable Universal · Native & Linux Cross-Fallback)"
+description: "Compila binario(s) Rust para Windows (nativo en Windows o cross-compile en Linux con cargo-xwin + Wine/Inno Setup 7), genera splits Inno Setup 7 + Portable Universal o ZIP simple, y sube el artifact packages-windows."
 
 inputs:
   version:
@@ -48,7 +48,11 @@ runs:
         ref: main
         token: ${{ inputs.github_token }}
 
-    - name: Sincronizar versión en Cargo.toml (workspace temporal)
+    # =========================================================================
+    # RUTA NATIVA: WINDOWS (GitHub Actions windows-latest/2022 o PC local Windows)
+    # =========================================================================
+    - name: Sincronizar versión en Cargo.toml (Windows)
+      if: runner.os == 'Windows'
       shell: pwsh
       env:
         NEW_VER: ${{ inputs.version }}
@@ -61,7 +65,7 @@ runs:
         [System.IO.File]::WriteAllText((Join-Path (Get-Location).Path "Cargo.toml"), $updated, $utf8NoBom)
 
     - name: Asegurar Inno Setup 7 y targets Rust (Windows multi-arch)
-      if: inputs.inno_iss_path != '' || inputs.windows_build_script != ''
+      if: runner.os == 'Windows' && (inputs.inno_iss_path != '' || inputs.windows_build_script != '')
       shell: pwsh
       env:
         INNO_ARCHES: ${{ inputs.inno_arches }}
@@ -116,7 +120,7 @@ runs:
         }
 
     - name: Compilar y empaquetar con script Windows personalizado
-      if: inputs.windows_build_script != ''
+      if: runner.os == 'Windows' && inputs.windows_build_script != ''
       shell: pwsh
       env:
         WINDOWS_BUILD_SCRIPT: ${{ inputs.windows_build_script }}
@@ -133,8 +137,8 @@ runs:
           Copy-Item -LiteralPath $_.FullName -Destination (Join-Path "dist" $_.Name) -Force
         }
 
-    - name: Compilar y empaquetar con Inno Setup 7 + Portable Universal
-      if: inputs.windows_build_script == '' && inputs.inno_iss_path != ''
+    - name: Compilar y empaquetar con Inno Setup 7 + Portable Universal (Windows)
+      if: runner.os == 'Windows' && inputs.windows_build_script == '' && inputs.inno_iss_path != ''
       shell: pwsh
       env:
         BINARY_NAME: ${{ inputs.binary_name }}
@@ -253,8 +257,8 @@ runs:
           }
         }
 
-    - name: Compilar y empaquetar ZIP simple (modo sin Inno)
-      if: inputs.windows_build_script == '' && inputs.inno_iss_path == ''
+    - name: Compilar y empaquetar ZIP simple (Windows sin Inno)
+      if: runner.os == 'Windows' && inputs.windows_build_script == '' && inputs.inno_iss_path == ''
       shell: pwsh
       env:
         BINARY_NAME: ${{ inputs.binary_name }}
@@ -276,6 +280,195 @@ runs:
         if (-not (Test-Path -LiteralPath $binFile)) { throw "No se encontró $binFile" }
         $archive = "dist\$($env:ARTIFACT_PREFIX)-$($env:NEW_VER)-windows-x64.zip"
         Compress-Archive -Path $binFile -DestinationPath $archive -Force
+
+    # =========================================================================
+    # RUTA CROSS-COMPILE: LINUX / UMBRELOS (cargo-xwin + Wine + Inno Setup 7)
+    # =========================================================================
+    - name: Sincronizar versión en Cargo.toml (Linux cross-compile)
+      if: runner.os == 'Linux'
+      shell: bash
+      env:
+        NEW_VER: ${{ inputs.version }}
+        TEMP_DIR: ${{ runner.temp }}
+      run: |
+        set -euo pipefail
+        awk -v ver="$NEW_VER" '
+          !done && /^version[[:space:]]*=[[:space:]]*"[0-9]+\.[0-9]+\.[0-9]+"/ {
+            sub(/"[0-9]+\.[0-9]+\.[0-9]+"/, "\"" ver "\"")
+            done = 1
+          }
+          { print }
+        ' Cargo.toml > "${TEMP_DIR}/Cargo.toml.new"
+        mv "${TEMP_DIR}/Cargo.toml.new" Cargo.toml
+
+    - name: Compilar y empaquetar Windows desde Linux (cargo-xwin + Wine Inno Setup 7)
+      if: runner.os == 'Linux'
+      shell: bash
+      env:
+        BINARY_NAME: ${{ inputs.binary_name }}
+        ARTIFACT_PREFIX: ${{ inputs.artifact_prefix }}
+        CARGO_ARGS: ${{ inputs.cargo_args }}
+        INNO_ISS_PATH: ${{ inputs.inno_iss_path }}
+        INNO_ARCHES: ${{ inputs.inno_arches }}
+        PORTABLE_UNIVERSAL: ${{ inputs.portable_universal }}
+        PORTABLE_UNIVERSAL_ARCH: ${{ inputs.portable_universal_arch }}
+        WINDOWS_BUILD_SCRIPT: ${{ inputs.windows_build_script }}
+        NEW_VER: ${{ inputs.version }}
+        TEMP_DIR: ${{ runner.temp }}
+      run: |
+        set -euo pipefail
+        ROOT_DIR="$(pwd)"
+        OUT_DIR="$ROOT_DIR/dist"
+        mkdir -p "$OUT_DIR"
+        rm -f "$OUT_DIR"/*
+
+        if [ -n "$WINDOWS_BUILD_SCRIPT" ] && [ -z "$INNO_ISS_PATH" ]; then
+          echo "::error::windows_build_script (${WINDOWS_BUILD_SCRIPT}) requiere un runner Windows nativo. Configura inno_iss_path para habilitar respaldo cross-compile desde Linux/UmbrelOS."
+          exit 1
+        fi
+
+        if ! cargo xwin --version >/dev/null 2>&1; then
+          echo "Instalando cargo-xwin..."
+          cargo install cargo-xwin --locked
+        fi
+
+        triple_for() {
+          case "$1" in
+            x64)   echo "x86_64-pc-windows-msvc" ;;
+            x86)   echo "i686-pc-windows-msvc" ;;
+            arm64) echo "aarch64-pc-windows-msvc" ;;
+            *)     echo "" ;;
+          esac
+        }
+
+        MAIN_EXE="${BINARY_NAME}.exe"
+
+        # Modo ZIP simple (sin Inno)
+        if [ -z "$INNO_ISS_PATH" ]; then
+          rustup target add x86_64-pc-windows-msvc
+          echo "=== Cross-compilando Windows x64 con cargo-xwin ==="
+          cargo xwin build --release --target x86_64-pc-windows-msvc ${CARGO_ARGS}
+          BIN_FILE="$ROOT_DIR/target/x86_64-pc-windows-msvc/release/$MAIN_EXE"
+          [ -f "$BIN_FILE" ] || { echo "::error::No se encontró $BIN_FILE"; exit 1; }
+          zip -j -9 "$OUT_DIR/${ARTIFACT_PREFIX}-${NEW_VER}-windows-x64.zip" "$BIN_FILE"
+          ls -lh "$OUT_DIR"
+          exit 0
+        fi
+
+        ISS_PATH="$ROOT_DIR/$INNO_ISS_PATH"
+        [ -f "$ISS_PATH" ] || { echo "::error::No se encontró el script Inno Setup: $ISS_PATH"; exit 1; }
+
+        if ! command -v wine >/dev/null 2>&1; then
+          echo "::error::Se requiere 'wine' instalado en el runner Linux/UmbrelOS para ejecutar Inno Setup 7 (ISCC.exe)."
+          exit 1
+        fi
+
+        run_wine() {
+          if [ -z "${DISPLAY:-}" ] && command -v xvfb-run >/dev/null 2>&1; then
+            WINEDEBUG=-all xvfb-run -a wine "$@"
+          else
+            WINEDEBUG=-all wine "$@"
+          fi
+        }
+
+        WINE_DIR="${WINEPREFIX:-$HOME/.wine}"
+        find_iscc() {
+          for p in \
+            "$WINE_DIR/drive_c/Program Files/Inno Setup 7/ISCC.exe" \
+            "$WINE_DIR/drive_c/Program Files (x86)/Inno Setup 7/ISCC.exe"; do
+            if [ -f "$p" ]; then
+              printf '%s' "$p"
+              return 0
+            fi
+          done
+          return 1
+        }
+
+        ISCC_EXE="$(find_iscc || true)"
+        if [ -z "$ISCC_EXE" ]; then
+          echo "Instalando Inno Setup 7 en Wine ($WINE_DIR)..."
+          INNO_INSTALLER="${TEMP_DIR}/innosetup-7-x64.exe"
+          curl -fsSL "https://github.com/jrsoftware/issrc/releases/download/is-7_1_1/innosetup-7.1.1-x64.exe" -o "$INNO_INSTALLER"
+          run_wine "$INNO_INSTALLER" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /SP- /ALLUSERS
+          rm -f "$INNO_INSTALLER"
+          ISCC_EXE="$(find_iscc || true)"
+          [ -n "$ISCC_EXE" ] || { echo "::error::No se encontró ISCC.exe tras instalar Inno Setup 7 en Wine."; exit 1; }
+        fi
+
+        TOKENS=",$(printf '%s' "$INNO_ARCHES" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]'),"
+        WANT_UNIVERSAL=false
+        printf '%s' "$TOKENS" | grep -q ',universal,' && WANT_UNIVERSAL=true
+
+        WANT_PORTABLE=false
+        [ "$(printf '%s' "$PORTABLE_UNIVERSAL" | tr '[:upper:]' '[:lower:]')" = "true" ] && WANT_PORTABLE=true
+
+        PORTABLE_ARCH="$(printf '%s' "$PORTABLE_UNIVERSAL_ARCH" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')"
+        case "$PORTABLE_ARCH" in
+          x64|x86|arm64) ;;
+          *) PORTABLE_ARCH="x86" ;;
+        esac
+
+        ARCHES_TO_BUILD=()
+        TARGETS_TO_ADD=()
+        for a in x64 x86 arm64; do
+          if [ "$WANT_UNIVERSAL" = "true" ] || printf '%s' "$TOKENS" | grep -q ",${a}," || { [ "$WANT_PORTABLE" = "true" ] && [ "$PORTABLE_ARCH" = "$a" ]; }; then
+            ARCHES_TO_BUILD+=("$a")
+            TARGETS_TO_ADD+=("$(triple_for "$a")")
+          fi
+        done
+
+        rustup target add "${TARGETS_TO_ADD[@]}"
+
+        declare -A PAYLOADS
+        for a in "${ARCHES_TO_BUILD[@]}"; do
+          TRIPLE="$(triple_for "$a")"
+          echo "=== Cross-compilando Windows $a ($TRIPLE) con cargo-xwin ==="
+          cargo xwin build --release --target "$TRIPLE" ${CARGO_ARGS}
+          EXE_PATH="$ROOT_DIR/target/$TRIPLE/release/$MAIN_EXE"
+          [ -f "$EXE_PATH" ] || { echo "::error::No se encontró el binario compilado: $EXE_PATH"; exit 1; }
+          PAYLOADS["$a"]="$EXE_PATH"
+        done
+
+        NUM_VER="${NEW_VER%%-*}"
+        WIN_OUT_DIR="$(winepath -w "$OUT_DIR")"
+        WIN_ISS_PATH="$(winepath -w "$ISS_PATH")"
+
+        for a in x64 x86 arm64; do
+          if printf '%s' "$TOKENS" | grep -q ",${a}," && [ -n "${PAYLOADS[$a]:-}" ]; then
+            echo "Empaquetando instalador Inno ($a) con Wine..."
+            WIN_PAYLOAD="$(winepath -w "${PAYLOADS[$a]}")"
+            run_wine "$ISCC_EXE" /Q "/DAppVersion=${NUM_VER}" "/DArch=${a}" "/DUniversalMode=0" \
+              "/DPayloadExe=${WIN_PAYLOAD}" \
+              "/DOutputDir=${WIN_OUT_DIR}" \
+              "/DOutputBaseFilename=${ARTIFACT_PREFIX}-${NEW_VER}-windows-${a}-setup" \
+              "$WIN_ISS_PATH"
+          fi
+        done
+
+        if [ "$WANT_UNIVERSAL" = "true" ] && [ -n "${PAYLOADS[x64]:-}" ] && [ -n "${PAYLOADS[x86]:-}" ] && [ -n "${PAYLOADS[arm64]:-}" ]; then
+          echo "Empaquetando instalador Inno (Universal) con Wine..."
+          WIN_X64="$(winepath -w "${PAYLOADS[x64]}")"
+          WIN_X86="$(winepath -w "${PAYLOADS[x86]}")"
+          WIN_ARM64="$(winepath -w "${PAYLOADS[arm64]}")"
+          run_wine "$ISCC_EXE" /Q "/DAppVersion=${NUM_VER}" "/DUniversalMode=1" \
+            "/DPayloadExeX64=${WIN_X64}" \
+            "/DPayloadExeX86=${WIN_X86}" \
+            "/DPayloadExeArm64=${WIN_ARM64}" \
+            "/DOutputDir=${WIN_OUT_DIR}" \
+            "/DOutputBaseFilename=${ARTIFACT_PREFIX}-${NEW_VER}-windows-setup" \
+            "$WIN_ISS_PATH"
+        fi
+
+        if [ "$WANT_PORTABLE" = "true" ] && [ -n "${PAYLOADS[$PORTABLE_ARCH]:-}" ]; then
+          echo "Empaquetando Portable Universal ($PORTABLE_ARCH -> 1 solo .exe)..."
+          STAGE="$(mktemp -d)"
+          trap 'rm -rf "$STAGE"' EXIT
+          cp "${PAYLOADS[$PORTABLE_ARCH]}" "$STAGE/$MAIN_EXE"
+          printf "portable=1\n" > "$STAGE/portable.txt"
+          (cd "$STAGE" && zip -q -r -9 "$OUT_DIR/${ARTIFACT_PREFIX}-${NEW_VER}-windows-portable.zip" .)
+        fi
+
+        ls -lh "$OUT_DIR"
 
     - name: Subir artefactos Windows
       uses: actions/upload-artifact@v4

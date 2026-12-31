@@ -37,6 +37,7 @@ permissions:
 
 jobs:
   release:
+    if: "github.event_name == 'workflow_dispatch' || (!startsWith(github.event.head_commit.message, 'chore(release):') && github.actor != 'github-actions[bot]')"
     uses: Frankie-Development/workflows/.github/workflows/rust-release.yml@main
     with:
       app_name: "MiAppRust"
@@ -59,8 +60,10 @@ jobs:
       # macos_bundle_id: "com.herozagastudios.mi-app-rust"
 
       # --- Linux (opcional: descomentar para activar x64 / arm64 · AppImage / .deb / .tar.gz) ---
+      # Nota: en repos privados sin cuota ARM64 usa linux_arches: "x64" o define linux_arm64_runner.
       # enable_linux: true
       # linux_arches: "x64,arm64"
+      # linux_arm64_runner: "ubuntu-22.04-arm"
       # linux_formats: "tar.gz,deb,appimage"
     secrets:
       RELEASES_REPO_TOKEN: ${{ secrets.RELEASES_REPO_TOKEN }}

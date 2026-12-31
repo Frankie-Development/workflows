@@ -1,4 +1,4 @@
-name: Reusable Rust Release (Multiplatform + 4-Stage Windows + Local Fallback)
+name: Reusable Rust Release (Multiplatform + Cloud-First with Local Fallback)
 
 on:
   workflow_call:
@@ -26,7 +26,7 @@ on:
         default: ""
         type: string
       runner_target:
-        description: "Destino Windows: auto, windows-latest, windows-2022 o local"
+        description: "Destino principal: auto, windows-latest, windows-2022 o local"
         required: false
         default: "auto"
         type: string
@@ -119,9 +119,14 @@ on:
         default: false
         type: boolean
       linux_arches:
-        description: "Splits de CPU Linux (coma-separados): x64, arm64"
+        description: "Splits de CPU Linux (coma-separados): x64, arm64 (en repos privados usa x64 si no tienes cuota ARM64)"
         required: false
         default: "x64,arm64"
+        type: string
+      linux_arm64_runner:
+        description: "Runner para Linux ARM64 (por defecto ubuntu-22.04-arm; configurable para repos privados o self-hosted)"
+        required: false
+        default: "ubuntu-22.04-arm"
         type: string
       linux_formats:
         description: "Formatos Linux por arquitectura (coma-separados): tar.gz, deb, appimage"
@@ -166,188 +171,74 @@ permissions:
   contents: write
 
 jobs:
+  # Etapa 1a: Preparar en la nube (ubuntu-latest)
   prepare:
-    name: "1. Preparar versión y verificar GitHub Actions"
+    name: "1. Preparar versión y verificar GitHub Actions (nube)"
     if: >-
       ${{
-        github.event_name == 'workflow_dispatch' ||
-        (!startsWith(github.event.head_commit.message, 'chore(release):') &&
-         github.actor != 'github-actions[bot]')
+        inputs.runner_target != 'local' &&
+        (github.event_name == 'workflow_dispatch' ||
+          (!startsWith(github.event.head_commit.message, 'chore(release):') &&
+           github.actor != 'github-actions[bot]'))
       }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
-      should_run: ${{ steps.calc.outputs.should_run }}
-      actions_healthy: ${{ steps.probe.outputs.actions_healthy }}
-      version: ${{ steps.calc.outputs.version }}
-      tag: ${{ steps.calc.outputs.tag }}
-      run_linux_x64: ${{ steps.calc.outputs.run_linux_x64 }}
-      run_linux_arm64: ${{ steps.calc.outputs.run_linux_arm64 }}
+      should_run: ${{ steps.prep.outputs.should_run }}
+      actions_healthy: ${{ steps.prep.outputs.actions_healthy }}
+      version: ${{ steps.prep.outputs.version }}
+      tag: ${{ steps.prep.outputs.tag }}
+      run_linux_x64: ${{ steps.prep.outputs.run_linux_x64 }}
+      run_linux_arm64: ${{ steps.prep.outputs.run_linux_arm64 }}
     steps:
-      - name: Consultar estado oficial de GitHub Actions
-        id: probe
-        shell: bash
-        env:
-          RUNNER_TARGET: ${{ inputs.runner_target }}
-        run: |
-          set -euo pipefail
-          STATUS="operational"
-          if [ "$RUNNER_TARGET" = "auto" ]; then
-            if SUMMARY=$(curl -fsSL --max-time 8 "https://www.githubstatus.com/api/v2/summary.json" 2>/dev/null); then
-              STATUS=$(printf '%s' "$SUMMARY" | python3 -c '
-          import json, sys
-          data = json.load(sys.stdin)
-          for comp in data.get("components", []):
-              if comp.get("name", "").strip().lower() == "actions":
-                  print(comp.get("status", "operational"))
-                  sys.exit(0)
-          print("operational")
-          ' 2>/dev/null || echo "operational")
-            fi
-          fi
-          if [ "$STATUS" = "operational" ]; then
-            echo "actions_healthy=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "::warning::GitHub Actions reporta estado '${STATUS}'. Saltando Windows directo a la etapa local."
-            echo "actions_healthy=false" >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: Checkout main (historial y tags completos)
-        uses: actions/checkout@v4
+      - id: prep
+        uses: Frankie-Development/workflows/.github/actions/rust-prepare@main
         with:
-          ref: main
-          fetch-depth: 0
-          token: ${{ secrets.GITHUB_TOKEN }}
+          app_name: ${{ inputs.app_name }}
+          bump: ${{ inputs.bump }}
+          exact_version: ${{ inputs.exact_version }}
+          runner_target: ${{ inputs.runner_target }}
+          linux_arches: ${{ inputs.linux_arches }}
+          github_token: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Calcular versión SemVer, notas y matriz Linux
-        id: calc
-        shell: bash
-        env:
-          APP_NAME: ${{ inputs.app_name }}
-          INPUT_BUMP: ${{ inputs.bump }}
-          INPUT_EXACT_VERSION: ${{ inputs.exact_version }}
-          EVENT_NAME: ${{ github.event_name }}
-          LINUX_ARCHES: ${{ inputs.linux_arches }}
-          TEMP_DIR: ${{ runner.temp }}
-        run: |
-          set -euo pipefail
-
-          PROP_VER=$(grep -m 1 -E '^version[[:space:]]*=[[:space:]]*"[0-9]+\.[0-9]+\.[0-9]+"' Cargo.toml | sed -E 's/.*"([0-9]+\.[0-9]+\.[0-9]+)".*/\1/' | tr -d '[:space:]\r' || echo "0.1.0")
-          LAST_TAG=$(git tag --list 'v[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname | head -n 1 | tr -d '\r' || true)
-          TAG_VER="${LAST_TAG#v}"
-
-          EXACT_CLEAN=$(printf '%s' "$INPUT_EXACT_VERSION" | tr -d '[:space:]\r' | sed 's/^v//')
-          if [ -n "$EXACT_CLEAN" ]; then
-            if [[ ! "$EXACT_CLEAN" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-              echo "::error::exact_version debe tener formato SemVer X.Y.Z. Recibido: '$INPUT_EXACT_VERSION'"
-              exit 1
-            fi
-            NEW_VER="$EXACT_CLEAN"
-          else
-            PROP_IS_NEWER=false
-            if [ -n "$TAG_VER" ] && [ "$PROP_VER" != "$TAG_VER" ]; then
-              HIGHEST_CHECK=$(printf '%s\n%s\n' "$PROP_VER" "$TAG_VER" | sort -V | tail -n 1)
-              [ "$HIGHEST_CHECK" = "$PROP_VER" ] && PROP_IS_NEWER=true
-            fi
-
-            if [ "$EVENT_NAME" = "push" ] && [ "$PROP_IS_NEWER" = "true" ]; then
-              NEW_VER="$PROP_VER"
-            else
-              BASE_VER="$PROP_VER"
-              [ -n "$TAG_VER" ] && BASE_VER=$(printf '%s\n%s\n' "$PROP_VER" "$TAG_VER" | sort -V | tail -n 1)
-
-              if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "$INPUT_BUMP" != "auto" ]; then
-                RESOLVED_BUMP="$INPUT_BUMP"
-              else
-                COMMIT_RANGE="HEAD"
-                [ -n "$LAST_TAG" ] && COMMIT_RANGE="${LAST_TAG}..HEAD"
-                SUBJECTS=$(git log "${COMMIT_RANGE}" --fixed-strings --grep='chore(release):' --invert-grep --format='%s' | tr -d '\r' || true)
-                BODIES=$(git log "${COMMIT_RANGE}" --fixed-strings --grep='chore(release):' --invert-grep --format='%b' | tr -d '\r' || true)
-
-                if printf '%s\n' "$SUBJECTS" | grep -qiE '^[a-z0-9_-]+(\([^)]*\))?!:' || \
-                   printf '%s\n' "$BODIES" | grep -qiE '^BREAKING([ -]CHANGE)?:'; then
-                  RESOLVED_BUMP="major"
-                elif printf '%s\n' "$SUBJECTS" | grep -qiE '^feat(\([^)]*\))?:'; then
-                  RESOLVED_BUMP="minor"
-                else
-                  RESOLVED_BUMP="patch"
-                fi
-              fi
-
-              IFS='.' read -r MAJOR MINOR PATCH <<< "$BASE_VER"
-              case "$RESOLVED_BUMP" in
-                major) MAJOR=$((MAJOR + 1)); MINOR=0; PATCH=0 ;;
-                minor) MINOR=$((MINOR + 1)); PATCH=0 ;;
-                *) PATCH=$((PATCH + 1)) ;;
-              esac
-              NEW_VER="${MAJOR}.${MINOR}.${PATCH}"
-            fi
-          fi
-
-          NEW_TAG="v${NEW_VER}"
-          if git rev-parse "refs/tags/${NEW_TAG}" >/dev/null 2>&1; then
-            echo "::error::El tag ${NEW_TAG} ya existe."
-            exit 1
-          fi
-
-          NOTES_RANGE="HEAD"
-          [ -n "$LAST_TAG" ] && NOTES_RANGE="${LAST_TAG}..HEAD"
-          RAW_NOTES=$(git log "${NOTES_RANGE}" --no-merges --fixed-strings --grep='chore(release):' --invert-grep --format='%s' | tr -d '\r' || true)
-          FEAT_LINES=""
-          FIX_LINES=""
-          while IFS= read -r line; do
-            [ -z "$line" ] && continue
-            case "$line" in
-              feat:*|feat\(*|feat!:*|feat\(*)
-                CLEAN=$(printf '%s' "$line" | sed -E 's/^feat(\([^)]*\))?!?:[[:space:]]*//')
-                CLEAN="$(printf '%s' "$CLEAN" | awk '{print toupper(substr($0,1,1)) substr($0,2)}')"
-                [ -n "$CLEAN" ] && FEAT_LINES="${FEAT_LINES}- ${CLEAN}"$'\n'
-                ;;
-              fix:*|fix\(*|fix!:*|ui:*|ui\(*|perf:*|perf\(*|refactor:*|refactor\(*)
-                CLEAN=$(printf '%s' "$line" | sed -E 's/^(fix|ui|perf|refactor)(\([^)]*\))?!?:[[:space:]]*//')
-                CLEAN="$(printf '%s' "$CLEAN" | awk '{print toupper(substr($0,1,1)) substr($0,2)}')"
-                [ -n "$CLEAN" ] && FIX_LINES="${FIX_LINES}- ${CLEAN}"$'\n'
-                ;;
-            esac
-          done <<< "$RAW_NOTES"
-
-          NOTES_FILE="${TEMP_DIR}/release_notes.md"
-          {
-            if [ -n "$FEAT_LINES" ]; then
-              echo "Novedades"
-              printf '%s\n' "$FEAT_LINES"
-            fi
-            if [ -n "$FIX_LINES" ]; then
-              echo "Mejoras y correcciones"
-              printf '%s\n' "$FIX_LINES"
-            fi
-            if [ -z "$FEAT_LINES" ] && [ -z "$FIX_LINES" ]; then
-              echo "Mejoras generales y correcciones de estabilidad en ${APP_NAME}."
-            fi
-          } > "$NOTES_FILE"
-
-          LARCH=",$(printf '%s' "$LINUX_ARCHES" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]'),"
-          RUN_X64="false"
-          RUN_ARM64="false"
-          printf '%s' "$LARCH" | grep -qE ',(x64|x86_64),' && RUN_X64="true"
-          printf '%s' "$LARCH" | grep -qE ',(arm64|aarch64),' && RUN_ARM64="true"
-
-          echo "should_run=true" >> "$GITHUB_OUTPUT"
-          echo "version=${NEW_VER}" >> "$GITHUB_OUTPUT"
-          echo "tag=${NEW_TAG}" >> "$GITHUB_OUTPUT"
-          echo "run_linux_x64=${RUN_X64}" >> "$GITHUB_OUTPUT"
-          echo "run_linux_arm64=${RUN_ARM64}" >> "$GITHUB_OUTPUT"
-
-      - name: Subir notas de release
-        uses: actions/upload-artifact@v4
+  # Etapa 1b: Respaldo local si ubuntu-latest falla/expira o si se eligió runner_target=local
+  # Funciona tanto en runner local Windows como Linux (ej. UmbrelOS).
+  prepare_local:
+    name: "1b. Preparar versión (respaldo PC local)"
+    needs: [prepare]
+    if: >-
+      ${{
+        !cancelled() &&
+        (github.event_name == 'workflow_dispatch' ||
+          (!startsWith(github.event.head_commit.message, 'chore(release):') &&
+           github.actor != 'github-actions[bot]')) &&
+        (inputs.runner_target == 'local' ||
+          needs.prepare.result == 'failure')
+      }}
+    runs-on: [self-hosted, "${{ inputs.local_runner_label }}"]
+    timeout-minutes: 10
+    outputs:
+      should_run: ${{ steps.prep.outputs.should_run }}
+      actions_healthy: ${{ steps.prep.outputs.actions_healthy }}
+      version: ${{ steps.prep.outputs.version }}
+      tag: ${{ steps.prep.outputs.tag }}
+      run_linux_x64: ${{ steps.prep.outputs.run_linux_x64 }}
+      run_linux_arm64: ${{ steps.prep.outputs.run_linux_arm64 }}
+    steps:
+      - id: prep
+        uses: Frankie-Development/workflows/.github/actions/rust-prepare@main
         with:
-          name: release-notes
-          path: ${{ runner.temp }}/release_notes.md
-          if-no-files-found: error
+          app_name: ${{ inputs.app_name }}
+          bump: ${{ inputs.bump }}
+          exact_version: ${{ inputs.exact_version }}
+          runner_target: "local"
+          linux_arches: ${{ inputs.linux_arches }}
+          github_token: ${{ secrets.GITHUB_TOKEN }}
 
+  # Etapa 2: Windows principal en la nube
   build_windows:
     name: "2. Windows (windows-latest)"
-    needs: [prepare]
+    needs: [prepare, prepare_local]
     if: >-
       ${{
         !cancelled() &&
@@ -374,9 +265,10 @@ jobs:
           windows_build_script: ${{ inputs.windows_build_script }}
           github_token: ${{ secrets.GITHUB_TOKEN }}
 
+  # Etapa 3: Windows respaldo en pool alternativo
   build_windows_2022:
     name: "3. Windows (respaldo windows-2022)"
-    needs: [prepare, build_windows]
+    needs: [prepare, prepare_local, build_windows]
     if: >-
       ${{
         !cancelled() &&
@@ -403,31 +295,29 @@ jobs:
           windows_build_script: ${{ inputs.windows_build_script }}
           github_token: ${{ secrets.GITHUB_TOKEN }}
 
+  # Etapa 4: Windows respaldo local (nativo en Windows hoy, o cross-compile cargo-xwin + Wine en Linux/UmbrelOS)
   build_windows_local:
     name: "4. Windows (PC local)"
-    needs: [prepare, build_windows, build_windows_2022]
+    needs: [prepare, prepare_local, build_windows, build_windows_2022]
     if: >-
       ${{
         !cancelled() &&
         inputs.enable_windows &&
-        needs.prepare.result == 'success' &&
-        needs.prepare.outputs.should_run == 'true' &&
+        ((needs.prepare.result == 'success' && needs.prepare.outputs.should_run == 'true') ||
+         (needs.prepare_local.result == 'success' && needs.prepare_local.outputs.should_run == 'true')) &&
         (inputs.runner_target == 'local' ||
-          (inputs.runner_target == 'auto' &&
-           needs.prepare.outputs.actions_healthy != 'true') ||
-          (inputs.runner_target == 'auto' &&
-           needs.build_windows_2022.result == 'failure') ||
-          (inputs.runner_target == 'windows-latest' &&
-           needs.build_windows.result == 'failure') ||
-          (inputs.runner_target == 'windows-2022' &&
-           needs.build_windows_2022.result == 'failure'))
+          (inputs.runner_target == 'auto' && needs.prepare.result == 'failure') ||
+          (inputs.runner_target == 'auto' && needs.prepare.result == 'success' && needs.prepare.outputs.actions_healthy != 'true') ||
+          (inputs.runner_target == 'auto' && needs.build_windows_2022.result == 'failure') ||
+          (inputs.runner_target == 'windows-latest' && needs.build_windows.result == 'failure') ||
+          (inputs.runner_target == 'windows-2022' && needs.build_windows_2022.result == 'failure'))
       }}
     runs-on: [self-hosted, "${{ inputs.local_runner_label }}"]
     timeout-minutes: 45
     steps:
       - uses: Frankie-Development/workflows/.github/actions/rust-build-windows@main
         with:
-          version: ${{ needs.prepare.outputs.version }}
+          version: ${{ needs.prepare.result == 'success' && needs.prepare.outputs.version || needs.prepare_local.outputs.version }}
           binary_name: ${{ inputs.binary_name }}
           artifact_prefix: ${{ inputs.artifact_prefix }}
           cargo_args: ${{ inputs.cargo_args }}
@@ -438,15 +328,18 @@ jobs:
           windows_build_script: ${{ inputs.windows_build_script }}
           github_token: ${{ secrets.GITHUB_TOKEN }}
 
+  # macOS principal en la nube (siempre prioridad)
   build_macos:
     name: "macOS (${{ inputs.macos_arches }})"
-    needs: [prepare]
+    needs: [prepare, prepare_local]
     if: >-
       ${{
         !cancelled() &&
         inputs.enable_macos &&
+        inputs.runner_target != 'local' &&
         needs.prepare.result == 'success' &&
-        needs.prepare.outputs.should_run == 'true'
+        needs.prepare.outputs.should_run == 'true' &&
+        (inputs.runner_target != 'auto' || needs.prepare.outputs.actions_healthy == 'true')
       }}
     runs-on: macos-14
     timeout-minutes: ${{ inputs.timeout_minutes }}
@@ -465,16 +358,51 @@ jobs:
           macos_build_script: ${{ inputs.macos_build_script }}
           github_token: ${{ secrets.GITHUB_TOKEN }}
 
+  # macOS respaldo local (solo si macos-14 falla/está degradado; usa osxcross en Linux/UmbrelOS)
+  build_macos_local:
+    name: "macOS (respaldo PC local Linux)"
+    needs: [prepare, prepare_local, build_macos]
+    if: >-
+      ${{
+        !cancelled() &&
+        inputs.enable_macos &&
+        ((needs.prepare.result == 'success' && needs.prepare.outputs.should_run == 'true') ||
+         (needs.prepare_local.result == 'success' && needs.prepare_local.outputs.should_run == 'true')) &&
+        (inputs.runner_target == 'local' ||
+          (inputs.runner_target == 'auto' && needs.prepare.result == 'failure') ||
+          (inputs.runner_target == 'auto' && needs.prepare.result == 'success' && needs.prepare.outputs.actions_healthy != 'true') ||
+          needs.build_macos.result == 'failure')
+      }}
+    runs-on: [self-hosted, Linux, "${{ inputs.local_runner_label }}"]
+    timeout-minutes: 45
+    steps:
+      - uses: Frankie-Development/workflows/.github/actions/rust-build-macos@main
+        with:
+          app_name: ${{ inputs.app_name }}
+          version: ${{ needs.prepare.result == 'success' && needs.prepare.outputs.version || needs.prepare_local.outputs.version }}
+          binary_name: ${{ inputs.binary_name }}
+          artifact_prefix: ${{ inputs.artifact_prefix }}
+          cargo_args: ${{ inputs.cargo_args }}
+          macos_arches: ${{ inputs.macos_arches }}
+          macos_bundle_id: ${{ inputs.macos_bundle_id }}
+          macos_info_plist: ${{ inputs.macos_info_plist }}
+          macos_icon_path: ${{ inputs.macos_icon_path }}
+          macos_build_script: ${{ inputs.macos_build_script }}
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+
+  # Linux x64 principal (ubuntu-22.04)
   build_linux_x64:
-    name: "Linux x64 (${{ inputs.linux_formats }})"
-    needs: [prepare]
+    name: "Linux x64 (ubuntu-22.04)"
+    needs: [prepare, prepare_local]
     if: >-
       ${{
         !cancelled() &&
         inputs.enable_linux &&
+        inputs.runner_target != 'local' &&
         needs.prepare.result == 'success' &&
         needs.prepare.outputs.should_run == 'true' &&
-        needs.prepare.outputs.run_linux_x64 == 'true'
+        needs.prepare.outputs.run_linux_x64 == 'true' &&
+        (inputs.runner_target != 'auto' || needs.prepare.outputs.actions_healthy == 'true')
       }}
     runs-on: ubuntu-22.04
     timeout-minutes: ${{ inputs.timeout_minutes }}
@@ -496,24 +424,92 @@ jobs:
           linux_build_script: ${{ inputs.linux_build_script }}
           github_token: ${{ secrets.GITHUB_TOKEN }}
 
-  build_linux_arm64:
-    name: "Linux ARM64 (${{ inputs.linux_formats }})"
-    needs: [prepare]
+  # Linux x64 respaldo nube (ubuntu-latest)
+  build_linux_x64_fallback:
+    name: "Linux x64 (respaldo ubuntu-latest)"
+    needs: [prepare, prepare_local, build_linux_x64]
     if: >-
       ${{
         !cancelled() &&
         inputs.enable_linux &&
         needs.prepare.result == 'success' &&
         needs.prepare.outputs.should_run == 'true' &&
-        needs.prepare.outputs.run_linux_arm64 == 'true'
+        needs.prepare.outputs.run_linux_x64 == 'true' &&
+        needs.build_linux_x64.result == 'failure'
       }}
-    runs-on: ubuntu-22.04-arm
+    runs-on: ubuntu-latest
     timeout-minutes: ${{ inputs.timeout_minutes }}
     steps:
       - uses: Frankie-Development/workflows/.github/actions/rust-build-linux@main
         with:
           app_name: ${{ inputs.app_name }}
           version: ${{ needs.prepare.outputs.version }}
+          binary_name: ${{ inputs.binary_name }}
+          artifact_prefix: ${{ inputs.artifact_prefix }}
+          arch: "x64"
+          cargo_args: ${{ inputs.cargo_args }}
+          linux_formats: ${{ inputs.linux_formats }}
+          linux_apt_packages: ${{ inputs.linux_apt_packages }}
+          linux_desktop_template: ${{ inputs.linux_desktop_template }}
+          linux_icon_path: ${{ inputs.linux_icon_path }}
+          linux_description: ${{ inputs.linux_description }}
+          linux_maintainer: ${{ inputs.linux_maintainer }}
+          linux_build_script: ${{ inputs.linux_build_script }}
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+
+  # Linux x64 respaldo local (requiere runner self-hosted Linux, ej. UmbrelOS)
+  build_linux_x64_local:
+    name: "Linux x64 (PC local Linux)"
+    needs: [prepare, prepare_local, build_linux_x64, build_linux_x64_fallback]
+    if: >-
+      ${{
+        !cancelled() &&
+        inputs.enable_linux &&
+        ((needs.prepare.result == 'success' && needs.prepare.outputs.should_run == 'true' && needs.prepare.outputs.run_linux_x64 == 'true') ||
+         (needs.prepare_local.result == 'success' && needs.prepare_local.outputs.should_run == 'true' && needs.prepare_local.outputs.run_linux_x64 == 'true')) &&
+        (inputs.runner_target == 'local' ||
+          (inputs.runner_target == 'auto' && needs.prepare.result == 'failure') ||
+          (inputs.runner_target == 'auto' && needs.prepare.result == 'success' && needs.prepare.outputs.actions_healthy != 'true') ||
+          needs.build_linux_x64_fallback.result == 'failure')
+      }}
+    runs-on: [self-hosted, Linux, "${{ inputs.local_runner_label }}"]
+    timeout-minutes: 45
+    steps:
+      - uses: Frankie-Development/workflows/.github/actions/rust-build-linux@main
+        with:
+          app_name: ${{ inputs.app_name }}
+          version: ${{ needs.prepare.result == 'success' && needs.prepare.outputs.version || needs.prepare_local.outputs.version }}
+          binary_name: ${{ inputs.binary_name }}
+          artifact_prefix: ${{ inputs.artifact_prefix }}
+          arch: "x64"
+          cargo_args: ${{ inputs.cargo_args }}
+          linux_formats: ${{ inputs.linux_formats }}
+          linux_apt_packages: ${{ inputs.linux_apt_packages }}
+          linux_desktop_template: ${{ inputs.linux_desktop_template }}
+          linux_icon_path: ${{ inputs.linux_icon_path }}
+          linux_description: ${{ inputs.linux_description }}
+          linux_maintainer: ${{ inputs.linux_maintainer }}
+          linux_build_script: ${{ inputs.linux_build_script }}
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+
+  # Linux ARM64
+  build_linux_arm64:
+    name: "Linux ARM64 (${{ inputs.linux_formats }})"
+    needs: [prepare, prepare_local]
+    if: >-
+      ${{
+        !cancelled() &&
+        inputs.enable_linux &&
+        ((needs.prepare.result == 'success' && needs.prepare.outputs.should_run == 'true' && needs.prepare.outputs.run_linux_arm64 == 'true') ||
+         (needs.prepare_local.result == 'success' && needs.prepare_local.outputs.should_run == 'true' && needs.prepare_local.outputs.run_linux_arm64 == 'true'))
+      }}
+    runs-on: ${{ inputs.linux_arm64_runner }}
+    timeout-minutes: ${{ inputs.timeout_minutes }}
+    steps:
+      - uses: Frankie-Development/workflows/.github/actions/rust-build-linux@main
+        with:
+          app_name: ${{ inputs.app_name }}
+          version: ${{ needs.prepare.result == 'success' && needs.prepare.outputs.version || needs.prepare_local.outputs.version }}
           binary_name: ${{ inputs.binary_name }}
           artifact_prefix: ${{ inputs.artifact_prefix }}
           arch: "arm64"
@@ -527,109 +523,105 @@ jobs:
           linux_build_script: ${{ inputs.linux_build_script }}
           github_token: ${{ secrets.GITHUB_TOKEN }}
 
+  # Etapa 5a: Publicar Release en la nube (ubuntu-latest)
   publish_release:
-    name: "5. Consolidar SHA256SUMS, crear tag y publicar Release"
+    name: "5. Consolidar SHA256SUMS, crear tag y publicar Release (nube)"
     needs:
       - prepare
+      - prepare_local
       - build_windows
       - build_windows_2022
       - build_windows_local
       - build_macos
+      - build_macos_local
       - build_linux_x64
+      - build_linux_x64_fallback
+      - build_linux_x64_local
       - build_linux_arm64
     if: >-
       ${{
         !cancelled() &&
+        inputs.runner_target != 'local' &&
         needs.prepare.result == 'success' &&
         needs.prepare.outputs.should_run == 'true' &&
+        needs.prepare.outputs.actions_healthy == 'true' &&
         (!inputs.enable_windows ||
           needs.build_windows.result == 'success' ||
           needs.build_windows_2022.result == 'success' ||
           needs.build_windows_local.result == 'success') &&
-        (!inputs.enable_macos || needs.build_macos.result == 'success') &&
-        (!(inputs.enable_linux && needs.prepare.outputs.run_linux_x64 == 'true') || needs.build_linux_x64.result == 'success') &&
-        (!(inputs.enable_linux && needs.prepare.outputs.run_linux_arm64 == 'true') || needs.build_linux_arm64.result == 'success')
+        (!inputs.enable_macos ||
+          needs.build_macos.result == 'success' ||
+          needs.build_macos_local.result == 'success') &&
+        (!(inputs.enable_linux && needs.prepare.outputs.run_linux_x64 == 'true') ||
+          needs.build_linux_x64.result == 'success' ||
+          needs.build_linux_x64_fallback.result == 'success' ||
+          needs.build_linux_x64_local.result == 'success') &&
+        (!(inputs.enable_linux && needs.prepare.outputs.run_linux_arm64 == 'true') ||
+          needs.build_linux_arm64.result == 'success')
       }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - name: Checkout main (historial completo)
-        uses: actions/checkout@v4
+      - uses: Frankie-Development/workflows/.github/actions/rust-publish@main
         with:
-          ref: main
-          fetch-depth: 0
-          token: ${{ secrets.GITHUB_TOKEN }}
+          app_name: ${{ inputs.app_name }}
+          version: ${{ needs.prepare.outputs.version }}
+          tag: ${{ needs.prepare.outputs.tag }}
+          releases_repo: ${{ inputs.releases_repo }}
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          releases_repo_token: ${{ secrets.RELEASES_REPO_TOKEN }}
 
-      - name: Descargar artefactos compilados
-        uses: actions/download-artifact@v4
+  # Etapa 5b: Publicar Release en PC local (Windows o Linux/UmbrelOS) si la nube falla o está degradada
+  publish_release_local:
+    name: "5b. Consolidar SHA256SUMS, crear tag y publicar Release (PC local)"
+    needs:
+      - prepare
+      - prepare_local
+      - build_windows
+      - build_windows_2022
+      - build_windows_local
+      - build_macos
+      - build_macos_local
+      - build_linux_x64
+      - build_linux_x64_fallback
+      - build_linux_x64_local
+      - build_linux_arm64
+      - publish_release
+    if: >-
+      ${{
+        !cancelled() &&
+        ((needs.prepare.result == 'success' && needs.prepare.outputs.should_run == 'true') ||
+         (needs.prepare_local.result == 'success' && needs.prepare_local.outputs.should_run == 'true')) &&
+        (!inputs.enable_windows ||
+          needs.build_windows.result == 'success' ||
+          needs.build_windows_2022.result == 'success' ||
+          needs.build_windows_local.result == 'success') &&
+        (!inputs.enable_macos ||
+          needs.build_macos.result == 'success' ||
+          needs.build_macos_local.result == 'success') &&
+        (!(inputs.enable_linux &&
+            ((needs.prepare.result == 'success' && needs.prepare.outputs.run_linux_x64 == 'true') ||
+             (needs.prepare_local.result == 'success' && needs.prepare_local.outputs.run_linux_x64 == 'true'))) ||
+          needs.build_linux_x64.result == 'success' ||
+          needs.build_linux_x64_fallback.result == 'success' ||
+          needs.build_linux_x64_local.result == 'success') &&
+        (!(inputs.enable_linux &&
+            ((needs.prepare.result == 'success' && needs.prepare.outputs.run_linux_arm64 == 'true') ||
+             (needs.prepare_local.result == 'success' && needs.prepare_local.outputs.run_linux_arm64 == 'true'))) ||
+          needs.build_linux_arm64.result == 'success') &&
+        (inputs.runner_target == 'local' ||
+          needs.prepare.result == 'failure' ||
+          (needs.prepare.result == 'success' && needs.prepare.outputs.actions_healthy != 'true') ||
+          needs.publish_release.result == 'failure')
+      }}
+    runs-on: [self-hosted, "${{ inputs.local_runner_label }}"]
+    timeout-minutes: 15
+    steps:
+      - uses: Frankie-Development/workflows/.github/actions/rust-publish@main
         with:
-          pattern: packages-*
-          path: dist
-          merge-multiple: true
-
-      - name: Descargar notas de release
-        uses: actions/download-artifact@v4
-        with:
-          name: release-notes
-          path: ${{ runner.temp }}
-
-      - name: Consolidar SHA256SUMS.txt
-        shell: bash
-        run: |
-          set -euo pipefail
-          cd dist
-          rm -f SHA256SUMS*.txt
-          sha256sum * > SHA256SUMS.txt
-          ls -lh
-          cat SHA256SUMS.txt
-
-      - name: Confirmar versión, crear tag y sincronizar develop (solo tras builds exitosos)
-        shell: bash
-        env:
-          NEW_VER: ${{ needs.prepare.outputs.version }}
-          NEW_TAG: ${{ needs.prepare.outputs.tag }}
-          TEMP_DIR: ${{ runner.temp }}
-        run: |
-          set -euo pipefail
-          awk -v ver="$NEW_VER" '
-            !done && /^version[[:space:]]*=[[:space:]]*"[0-9]+\.[0-9]+\.[0-9]+"/ {
-              sub(/"[0-9]+\.[0-9]+\.[0-9]+"/, "\"" ver "\"")
-              done = 1
-            }
-            { print }
-          ' Cargo.toml > "${TEMP_DIR}/Cargo.toml.new"
-          mv "${TEMP_DIR}/Cargo.toml.new" Cargo.toml
-
-          cp Cargo.toml "${TEMP_DIR}/release_Cargo.toml"
-
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add Cargo.toml
-          git commit --allow-empty -m "chore(release): ${NEW_TAG} [skip ci]"
-          git tag -a "${NEW_TAG}" -m "Release ${NEW_TAG}"
-          git push origin main
-          git push origin "${NEW_TAG}"
-
-          if git ls-remote --exit-code --heads origin develop >/dev/null 2>&1; then
-            git fetch origin develop
-            git checkout -B develop origin/develop
-            cp "${TEMP_DIR}/release_Cargo.toml" Cargo.toml
-            if ! git diff --quiet Cargo.toml 2>/dev/null; then
-              git add Cargo.toml
-              git commit -m "chore(release): sincronizar Cargo.toml a ${NEW_TAG} [skip ci]"
-              git push origin develop || echo "::warning::No se pudo sincronizar develop automáticamente."
-            fi
-            git checkout main
-          fi
-
-      - name: Publicar GitHub Release
-        uses: softprops/action-gh-release@v2
-        with:
-          repository: ${{ inputs.releases_repo != '' && inputs.releases_repo || github.repository }}
-          token: ${{ inputs.releases_repo != '' && secrets.RELEASES_REPO_TOKEN != '' && secrets.RELEASES_REPO_TOKEN || secrets.GITHUB_TOKEN }}
-          tag_name: ${{ needs.prepare.outputs.tag }}
-          name: "${{ inputs.app_name }} ${{ needs.prepare.outputs.tag }}"
-          generate_release_notes: false
-          body_path: ${{ runner.temp }}/release_notes.md
-          files: |
-            dist/*
+          app_name: ${{ inputs.app_name }}
+          version: ${{ needs.prepare.result == 'success' && needs.prepare.outputs.version || needs.prepare_local.outputs.version }}
+          tag: ${{ needs.prepare.result == 'success' && needs.prepare.outputs.tag || needs.prepare_local.outputs.tag }}
+          releases_repo: ${{ inputs.releases_repo }}
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          releases_repo_token: ${{ secrets.RELEASES_REPO_TOKEN }}
