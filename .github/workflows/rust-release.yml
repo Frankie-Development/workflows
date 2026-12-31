@@ -194,7 +194,7 @@ jobs:
       run_linux_arm64: ${{ steps.prep.outputs.run_linux_arm64 }}
     steps:
       - id: prep
-        uses: Frankie-Development/workflows/.github/actions/rust-prepare@main
+        uses: Frankie-Devs/workflows/.github/actions/rust-prepare@main
         with:
           app_name: ${{ inputs.app_name }}
           bump: ${{ inputs.bump }}
@@ -228,7 +228,7 @@ jobs:
       run_linux_arm64: ${{ steps.prep.outputs.run_linux_arm64 }}
     steps:
       - id: prep
-        uses: Frankie-Development/workflows/.github/actions/rust-prepare@main
+        uses: Frankie-Devs/workflows/.github/actions/rust-prepare@main
         with:
           app_name: ${{ inputs.app_name }}
           bump: ${{ inputs.bump }}
@@ -254,7 +254,7 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: ${{ inputs.timeout_minutes }}
     steps:
-      - uses: Frankie-Development/workflows/.github/actions/rust-build-windows@main
+      - uses: Frankie-Devs/workflows/.github/actions/rust-build-windows@main
         with:
           version: ${{ needs.prepare.outputs.version }}
           binary_name: ${{ inputs.binary_name }}
@@ -285,7 +285,7 @@ jobs:
     runs-on: windows-2022
     timeout-minutes: ${{ inputs.timeout_minutes }}
     steps:
-      - uses: Frankie-Development/workflows/.github/actions/rust-build-windows@main
+      - uses: Frankie-Devs/workflows/.github/actions/rust-build-windows@main
         with:
           version: ${{ needs.prepare.outputs.version }}
           binary_name: ${{ inputs.binary_name }}
@@ -319,7 +319,7 @@ jobs:
     runs-on: [self-hosted, "${{ inputs.local_runner_label }}"]
     timeout-minutes: 45
     steps:
-      - uses: Frankie-Development/workflows/.github/actions/rust-build-windows@main
+      - uses: Frankie-Devs/workflows/.github/actions/rust-build-windows@main
         with:
           version: ${{ needs.prepare.result == 'success' && needs.prepare.outputs.version || needs.prepare_local.outputs.version }}
           binary_name: ${{ inputs.binary_name }}
@@ -349,7 +349,7 @@ jobs:
     runs-on: macos-14
     timeout-minutes: ${{ inputs.timeout_minutes }}
     steps:
-      - uses: Frankie-Development/workflows/.github/actions/rust-build-macos@main
+      - uses: Frankie-Devs/workflows/.github/actions/rust-build-macos@main
         with:
           app_name: ${{ inputs.app_name }}
           version: ${{ needs.prepare.outputs.version }}
@@ -382,7 +382,7 @@ jobs:
     runs-on: [self-hosted, Linux, "${{ inputs.local_runner_label }}"]
     timeout-minutes: 45
     steps:
-      - uses: Frankie-Development/workflows/.github/actions/rust-build-macos@main
+      - uses: Frankie-Devs/workflows/.github/actions/rust-build-macos@main
         with:
           app_name: ${{ inputs.app_name }}
           version: ${{ needs.prepare.result == 'success' && needs.prepare.outputs.version || needs.prepare_local.outputs.version }}
@@ -414,7 +414,7 @@ jobs:
     runs-on: ubuntu-22.04
     timeout-minutes: ${{ inputs.timeout_minutes }}
     steps:
-      - uses: Frankie-Development/workflows/.github/actions/rust-build-linux@main
+      - uses: Frankie-Devs/workflows/.github/actions/rust-build-linux@main
         with:
           app_name: ${{ inputs.app_name }}
           version: ${{ needs.prepare.outputs.version }}
@@ -448,7 +448,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: ${{ inputs.timeout_minutes }}
     steps:
-      - uses: Frankie-Development/workflows/.github/actions/rust-build-linux@main
+      - uses: Frankie-Devs/workflows/.github/actions/rust-build-linux@main
         with:
           app_name: ${{ inputs.app_name }}
           version: ${{ needs.prepare.outputs.version }}
@@ -484,7 +484,7 @@ jobs:
     runs-on: [self-hosted, Linux, "${{ inputs.local_runner_label }}"]
     timeout-minutes: 45
     steps:
-      - uses: Frankie-Development/workflows/.github/actions/rust-build-linux@main
+      - uses: Frankie-Devs/workflows/.github/actions/rust-build-linux@main
         with:
           app_name: ${{ inputs.app_name }}
           version: ${{ needs.prepare.result == 'success' && needs.prepare.outputs.version || needs.prepare_local.outputs.version }}
@@ -516,7 +516,7 @@ jobs:
     runs-on: ${{ inputs.linux_arm64_runner }}
     timeout-minutes: ${{ inputs.timeout_minutes }}
     steps:
-      - uses: Frankie-Development/workflows/.github/actions/rust-build-linux@main
+      - uses: Frankie-Devs/workflows/.github/actions/rust-build-linux@main
         with:
           app_name: ${{ inputs.app_name }}
           version: ${{ needs.prepare.result == 'success' && needs.prepare.outputs.version || needs.prepare_local.outputs.version }}
@@ -573,7 +573,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: Frankie-Development/workflows/.github/actions/rust-publish@main
+      - uses: Frankie-Devs/workflows/.github/actions/rust-publish@main
         with:
           app_name: ${{ inputs.app_name }}
           version: ${{ needs.prepare.outputs.version }}
@@ -628,7 +628,7 @@ jobs:
     runs-on: [self-hosted, "${{ inputs.local_runner_label }}"]
     timeout-minutes: 15
     steps:
-      - uses: Frankie-Development/workflows/.github/actions/rust-publish@main
+      - uses: Frankie-Devs/workflows/.github/actions/rust-publish@main
         with:
           app_name: ${{ inputs.app_name }}
           version: ${{ needs.prepare.result == 'success' && needs.prepare.outputs.version || needs.prepare_local.outputs.version }}

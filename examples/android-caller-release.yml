@@ -38,7 +38,7 @@ permissions:
 jobs:
   release:
     if: "github.event_name == 'workflow_dispatch' || (!startsWith(github.event.head_commit.message, 'chore(release):') && github.actor != 'github-actions[bot]')"
-    uses: Frankie-Development/workflows/.github/workflows/android-release.yml@main
+    uses: Frankie-Devs/workflows/.github/workflows/android-release.yml@main
     with:
       app_name: "Cardeck"
       apk_prefix: "Cardeck"

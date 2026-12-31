@@ -1,6 +1,6 @@
 # Local Builder silencioso (`run-local-builder.bat`)
 
-Permite completar la **Etapa 4 (`release_local`)** de cualquier workflow de `Frankie-Development/workflows` directamente en tu PC Windows sin dejar un servicio consumiendo RAM todo el día.
+Permite completar la **Etapa 4 (`release_local`)** de cualquier workflow de `Frankie-Devs/workflows` directamente en tu PC Windows sin dejar un servicio consumiendo RAM todo el día.
 
 ## Cómo funciona
 
@@ -19,11 +19,11 @@ Set-ExecutionPolicy -Scope Process Bypass
 ```
 
 2. Cuando te pida la URL destino:
-   * **Recomendado (organización):** `https://github.com/Frankie-Development` — un solo runner en `C:\actions-runner` sirve para **todas** tus apps de la organización.
+   * **Recomendado (organización):** `https://github.com/Frankie-Devs` — un solo runner en `C:\actions-runner` sirve para **todas** tus apps de la organización.
    * Obtén el token temporal en GitHub: **Organization Settings → Actions → Runners → New self-hosted runner → Windows x64**.
 3. *(Opcional, recomendado para auto-rescate de `Queued > 5 min`)* Edita `local-builder.config.json` (ignorado por Git) y agrega:
    * `github_token`: un Fine-grained PAT con permiso **Actions: Read and write** sobre tus repos.
-   * `watched_repos`: lista de repos a vigilar (ej. `["Frankie-Development/Cardeck"]`).
+   * `watched_repos`: lista de repos a vigilar (ej. `["Frankie-Devs/Cardeck"]`).
 
 ### Verificación
 
