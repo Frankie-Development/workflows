@@ -88,7 +88,7 @@ jobs:
 
 </div>
 
-Copia [`templates/caller-rust-release.yml`](templates/caller-rust-release.yml) como `.github/workflows/release.yml` en tu repositorio Rust y ajusta `app_name`, `binary_name` y `artifact_prefix`:
+Copia [`templates/caller-rust-release.yml`](templates/caller-rust-release.yml) como `.github/workflows/release.yml` en tu repositorio Rust. Cada repositorio decide qué plataformas y splits activar (por defecto solo compila Windows simple):
 
 ```yaml
 jobs:
@@ -97,7 +97,19 @@ jobs:
     with:
       app_name: "MiAppRust"
       binary_name: "mi-app-rust"
-      artifact_prefix: "MiAppRust"
+      artifact_prefix: "mi-app-rust"
+      # Windows: splits Inno Setup 7 (x64, x86, arm64, universal) + Portable Universal (1 solo .exe)
+      inno_iss_path: "packaging/windows/installer.iss"
+      inno_arches: "x64,x86,arm64,universal"
+      portable_universal: true
+      portable_universal_arch: "x86"
+      # macOS (opcional): .dmg Apple Silicon, Intel y/o Universal
+      enable_macos: true
+      macos_arches: "silicon,intel,universal"
+      # Linux (opcional): x64 y/o arm64 en .AppImage, .deb y/o .tar.gz
+      enable_linux: true
+      linux_arches: "x64,arm64"
+      linux_formats: "tar.gz,deb,appimage"
       bump: ${{ github.event.inputs.bump || 'auto' }}
       exact_version: ${{ github.event.inputs.exact_version || '' }}
       runner_target: ${{ github.event.inputs.runner_target || 'auto' }}
