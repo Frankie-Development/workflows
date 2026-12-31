@@ -117,6 +117,7 @@ jobs:
       runner_target: ${{ github.event.inputs.runner_target || 'auto' }}
     secrets:
       RELEASES_REPO_TOKEN: ${{ secrets.RELEASES_REPO_TOKEN }}
+      PRIVATE_DEPS_TOKEN: ${{ secrets.PRIVATE_DEPS_TOKEN }}
 ```
 
 ---

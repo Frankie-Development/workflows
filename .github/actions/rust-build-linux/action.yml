@@ -52,6 +52,10 @@ inputs:
   github_token:
     description: "Token para checkout"
     required: true
+  private_deps_token:
+    description: "PAT de solo lectura opcional para crates privados en GitHub"
+    required: false
+    default: ""
 
 runs:
   using: "composite"
@@ -137,8 +141,16 @@ runs:
         LINUX_BUILD_SCRIPT: ${{ inputs.linux_build_script }}
         ARCH_ARG: ${{ inputs.arch }}
         APPIMAGE_EXTRACT_AND_RUN: "1"
+        PRIVATE_DEPS_TOKEN: ${{ inputs.private_deps_token }}
       run: |
         set -euo pipefail
+        if [ -n "${PRIVATE_DEPS_TOKEN:-}" ]; then
+          export CARGO_NET_GIT_FETCH_WITH_CLI=true
+          export GIT_TERMINAL_PROMPT=0
+          export GIT_CONFIG_COUNT=1
+          export GIT_CONFIG_KEY_0="url.https://x-access-token:${PRIVATE_DEPS_TOKEN}@github.com/.insteadOf"
+          export GIT_CONFIG_VALUE_0="https://github.com/"
+        fi
         chmod +x "$LINUX_BUILD_SCRIPT"
         "$LINUX_BUILD_SCRIPT" "$ARCH_ARG"
         mkdir -p dist
@@ -167,8 +179,16 @@ runs:
         APP_DESC: ${{ inputs.linux_description }}
         MAINTAINER: ${{ inputs.linux_maintainer }}
         APPIMAGE_EXTRACT_AND_RUN: "1"
+        PRIVATE_DEPS_TOKEN: ${{ inputs.private_deps_token }}
       run: |
         set -euo pipefail
+        if [ -n "${PRIVATE_DEPS_TOKEN:-}" ]; then
+          export CARGO_NET_GIT_FETCH_WITH_CLI=true
+          export GIT_TERMINAL_PROMPT=0
+          export GIT_CONFIG_COUNT=1
+          export GIT_CONFIG_KEY_0="url.https://x-access-token:${PRIVATE_DEPS_TOKEN}@github.com/.insteadOf"
+          export GIT_CONFIG_VALUE_0="https://github.com/"
+        fi
         ROOT_DIR="$(pwd)"
         OUT_DIR="$ROOT_DIR/dist"
         mkdir -p "$OUT_DIR"

@@ -38,6 +38,10 @@ inputs:
   github_token:
     description: "Token para checkout"
     required: true
+  private_deps_token:
+    description: "PAT de solo lectura opcional para crates privados en GitHub"
+    required: false
+    default: ""
 
 runs:
   using: "composite"
@@ -124,8 +128,16 @@ runs:
       shell: pwsh
       env:
         WINDOWS_BUILD_SCRIPT: ${{ inputs.windows_build_script }}
+        PRIVATE_DEPS_TOKEN: ${{ inputs.private_deps_token }}
       run: |
         $ErrorActionPreference = "Stop"
+        if ($env:PRIVATE_DEPS_TOKEN) {
+          $env:CARGO_NET_GIT_FETCH_WITH_CLI = "true"
+          $env:GIT_TERMINAL_PROMPT = "0"
+          $env:GIT_CONFIG_COUNT = "1"
+          $env:GIT_CONFIG_KEY_0 = "url.https://x-access-token:$($env:PRIVATE_DEPS_TOKEN)@github.com/.insteadOf"
+          $env:GIT_CONFIG_VALUE_0 = "https://github.com/"
+        }
         if (-not (Test-Path -LiteralPath $env:WINDOWS_BUILD_SCRIPT)) {
           throw "No se encontró el script Windows: $($env:WINDOWS_BUILD_SCRIPT)"
         }
@@ -149,8 +161,16 @@ runs:
         PORTABLE_UNIVERSAL: ${{ inputs.portable_universal }}
         PORTABLE_UNIVERSAL_ARCH: ${{ inputs.portable_universal_arch }}
         NEW_VER: ${{ inputs.version }}
+        PRIVATE_DEPS_TOKEN: ${{ inputs.private_deps_token }}
       run: |
         $ErrorActionPreference = "Stop"
+        if ($env:PRIVATE_DEPS_TOKEN) {
+          $env:CARGO_NET_GIT_FETCH_WITH_CLI = "true"
+          $env:GIT_TERMINAL_PROMPT = "0"
+          $env:GIT_CONFIG_COUNT = "1"
+          $env:GIT_CONFIG_KEY_0 = "url.https://x-access-token:$($env:PRIVATE_DEPS_TOKEN)@github.com/.insteadOf"
+          $env:GIT_CONFIG_VALUE_0 = "https://github.com/"
+        }
         $RootDir = (Get-Location).Path
         $OutDir = Join-Path $RootDir "dist"
         $IssPath = Join-Path $RootDir $env:INNO_ISS_PATH
@@ -265,8 +285,16 @@ runs:
         ARTIFACT_PREFIX: ${{ inputs.artifact_prefix }}
         CARGO_ARGS: ${{ inputs.cargo_args }}
         NEW_VER: ${{ inputs.version }}
+        PRIVATE_DEPS_TOKEN: ${{ inputs.private_deps_token }}
       run: |
         $ErrorActionPreference = "Stop"
+        if ($env:PRIVATE_DEPS_TOKEN) {
+          $env:CARGO_NET_GIT_FETCH_WITH_CLI = "true"
+          $env:GIT_TERMINAL_PROMPT = "0"
+          $env:GIT_CONFIG_COUNT = "1"
+          $env:GIT_CONFIG_KEY_0 = "url.https://x-access-token:$($env:PRIVATE_DEPS_TOKEN)@github.com/.insteadOf"
+          $env:GIT_CONFIG_VALUE_0 = "https://github.com/"
+        }
         $extraArgs = @()
         if ($env:CARGO_ARGS -and $env:CARGO_ARGS.Trim().Length -gt 0) {
           $extraArgs = ($env:CARGO_ARGS.Trim() -split "\s+")
@@ -315,8 +343,16 @@ runs:
         WINDOWS_BUILD_SCRIPT: ${{ inputs.windows_build_script }}
         NEW_VER: ${{ inputs.version }}
         TEMP_DIR: ${{ runner.temp }}
+        PRIVATE_DEPS_TOKEN: ${{ inputs.private_deps_token }}
       run: |
         set -euo pipefail
+        if [ -n "${PRIVATE_DEPS_TOKEN:-}" ]; then
+          export CARGO_NET_GIT_FETCH_WITH_CLI=true
+          export GIT_TERMINAL_PROMPT=0
+          export GIT_CONFIG_COUNT=1
+          export GIT_CONFIG_KEY_0="url.https://x-access-token:${PRIVATE_DEPS_TOKEN}@github.com/.insteadOf"
+          export GIT_CONFIG_VALUE_0="https://github.com/"
+        fi
         ROOT_DIR="$(pwd)"
         OUT_DIR="$ROOT_DIR/dist"
         mkdir -p "$OUT_DIR"

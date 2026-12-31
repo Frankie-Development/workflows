@@ -41,6 +41,10 @@ inputs:
   github_token:
     description: "Token para checkout"
     required: true
+  private_deps_token:
+    description: "PAT de solo lectura opcional para crates privados en GitHub"
+    required: false
+    default: ""
 
 runs:
   using: "composite"
@@ -102,8 +106,16 @@ runs:
       shell: bash
       env:
         MACOS_BUILD_SCRIPT: ${{ inputs.macos_build_script }}
+        PRIVATE_DEPS_TOKEN: ${{ inputs.private_deps_token }}
       run: |
         set -euo pipefail
+        if [ -n "${PRIVATE_DEPS_TOKEN:-}" ]; then
+          export CARGO_NET_GIT_FETCH_WITH_CLI=true
+          export GIT_TERMINAL_PROMPT=0
+          export GIT_CONFIG_COUNT=1
+          export GIT_CONFIG_KEY_0="url.https://x-access-token:${PRIVATE_DEPS_TOKEN}@github.com/.insteadOf"
+          export GIT_CONFIG_VALUE_0="https://github.com/"
+        fi
         chmod +x "$MACOS_BUILD_SCRIPT"
         "$MACOS_BUILD_SCRIPT"
         mkdir -p dist
@@ -129,8 +141,16 @@ runs:
         BUNDLE_ID: ${{ inputs.macos_bundle_id }}
         PLIST_TPL: ${{ inputs.macos_info_plist }}
         ICON_PATH: ${{ inputs.macos_icon_path }}
+        PRIVATE_DEPS_TOKEN: ${{ inputs.private_deps_token }}
       run: |
         set -euo pipefail
+        if [ -n "${PRIVATE_DEPS_TOKEN:-}" ]; then
+          export CARGO_NET_GIT_FETCH_WITH_CLI=true
+          export GIT_TERMINAL_PROMPT=0
+          export GIT_CONFIG_COUNT=1
+          export GIT_CONFIG_KEY_0="url.https://x-access-token:${PRIVATE_DEPS_TOKEN}@github.com/.insteadOf"
+          export GIT_CONFIG_VALUE_0="https://github.com/"
+        fi
         ROOT_DIR="$(pwd)"
         OUT_DIR="$ROOT_DIR/dist"
         mkdir -p "$OUT_DIR"
@@ -255,8 +275,16 @@ runs:
         BUNDLE_ID: ${{ inputs.macos_bundle_id }}
         PLIST_TPL: ${{ inputs.macos_info_plist }}
         ICON_PATH: ${{ inputs.macos_icon_path }}
+        PRIVATE_DEPS_TOKEN: ${{ inputs.private_deps_token }}
       run: |
         set -euo pipefail
+        if [ -n "${PRIVATE_DEPS_TOKEN:-}" ]; then
+          export CARGO_NET_GIT_FETCH_WITH_CLI=true
+          export GIT_TERMINAL_PROMPT=0
+          export GIT_CONFIG_COUNT=1
+          export GIT_CONFIG_KEY_0="url.https://x-access-token:${PRIVATE_DEPS_TOKEN}@github.com/.insteadOf"
+          export GIT_CONFIG_VALUE_0="https://github.com/"
+        fi
         ROOT_DIR="$(pwd)"
         OUT_DIR="$ROOT_DIR/dist"
         mkdir -p "$OUT_DIR"
