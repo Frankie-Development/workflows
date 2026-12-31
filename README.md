@@ -2,9 +2,9 @@
 
 <br/>
 
-<img src="assets/logo.svg" alt="Frankie-Development Workflows icon" width="120" />
+<img src="assets/logo.svg" alt="Frankie-Devs Workflows icon" width="120" />
 
-# Frankie-Development Workflows
+# Frankie-Devs Workflows
 
 ### Pipelines Reutilizables de 4 Etapas con Respaldo Local Silencioso
 
@@ -67,7 +67,7 @@ Copia [`templates/caller-android-release.yml`](templates/caller-android-release.
 ```yaml
 jobs:
   release:
-    uses: Frankie-Development/workflows/.github/workflows/android-release.yml@main
+    uses: Frankie-Devs/workflows/.github/workflows/android-release.yml@main
     with:
       app_name: "Cardeck"
       apk_prefix: "Cardeck"
@@ -95,7 +95,7 @@ Copia [`templates/caller-rust-release.yml`](templates/caller-rust-release.yml) c
 ```yaml
 jobs:
   release:
-    uses: Frankie-Development/workflows/.github/workflows/rust-release.yml@main
+    uses: Frankie-Devs/workflows/.github/workflows/rust-release.yml@main
     with:
       app_name: "MiAppRust"
       binary_name: "mi-app-rust"

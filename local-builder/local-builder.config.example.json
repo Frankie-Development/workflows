@@ -7,6 +7,6 @@
   "idle_timeout_minutes": 15,
   "workflow_file": "release.yml",
   "watched_repos": [
-    "Frankie-Development/Cardeck"
+    "Frankie-Devs/Cardeck"
   ]
 }

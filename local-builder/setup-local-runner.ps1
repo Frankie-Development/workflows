@@ -1,7 +1,7 @@
 ﻿<#
 .SYNOPSIS
     Instala y registra el GitHub Actions Self-Hosted Runner en Windows con la etiqueta 'local-builder'.
-    Recomendado registrarlo a nivel de Organización (ej. Frankie-Development) para que un solo runner
+    Recomendado registrarlo a nivel de Organización (ej. Frankie-Devs) para que un solo runner
     atienda a todas tus apps automáticamente.
 #>
 
@@ -57,10 +57,10 @@ $ghBase = "https://" + "github.com"
 
 Write-Host ""
 Write-Host "URL destino en GitHub:" -ForegroundColor Yellow
-Write-Host "  - Nivel Organización (recomendado para todas las apps): $ghBase/Frankie-Development"
-Write-Host "  - Nivel Repositorio individual: $ghBase/Frankie-Development/Cardeck"
-$targetUrl = Read-Host "Pega la URL de la organización o repositorio [$ghBase/Frankie-Development]"
-if ([string]::IsNullOrWhiteSpace($targetUrl)) { $targetUrl = "$ghBase/Frankie-Development" }
+Write-Host "  - Nivel Organización (recomendado para todas las apps): $ghBase/Frankie-Devs"
+Write-Host "  - Nivel Repositorio individual: $ghBase/Frankie-Devs/Cardeck"
+$targetUrl = Read-Host "Pega la URL de la organización o repositorio [$ghBase/Frankie-Devs]"
+if ([string]::IsNullOrWhiteSpace($targetUrl)) { $targetUrl = "$ghBase/Frankie-Devs" }
 $targetUrl = $targetUrl.Trim().TrimEnd('/')
 
 Write-Host ""
@@ -157,7 +157,7 @@ if (-not (Test-Path $localCfg)) {
         idle_timeout_minutes     = 15
         workflow_file            = "release.yml"
         watched_repos            = @(
-            "Frankie-Development/Cardeck"
+            "Frankie-Devs/Cardeck"
         )
     }
     $cfgObj | ConvertTo-Json -Depth 4 | Set-Content -Path $localCfg -Encoding UTF8
