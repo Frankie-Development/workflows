@@ -1,0 +1,31 @@
+services:
+  github-runner:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        RUNNER_VERSION: "2.323.0"
+        INSTALL_INNO: "true"
+    container_name: frankie-umbrelos-runner
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      - TZ=America/Lima
+    volumes:
+      # Mantiene el registro del runner y su workspace entre reinicios
+      - runner-work:/home/runner/actions-runner/_work
+      # Caché persistente de Rust (registry + git sin pisar .cargo/bin), cargo-xwin y Gradle
+      - cargo-registry:/home/runner/.cargo/registry
+      - cargo-git:/home/runner/.cargo/git
+      - xwin-cache:/home/runner/.cache/cargo-xwin
+      - gradle-cache:/home/runner/.gradle
+      # Opcional: descomenta si montas un toolchain osxcross para respaldo macOS desde Linux
+      # - /path/to/osxcross:/opt/osxcross:ro
+
+volumes:
+  runner-work:
+  cargo-registry:
+  cargo-git:
+  xwin-cache:
+  gradle-cache:

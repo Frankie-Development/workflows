@@ -55,6 +55,13 @@ runs:
         ref: main
         token: ${{ inputs.github_token }}
 
+    - name: Caché de dependencias Rust (GitHub-hosted)
+      if: runner.environment == 'github-hosted'
+      uses: Swatinem/rust-cache@v2
+      with:
+        key: macos-${{ inputs.macos_arches }}
+        cache-on-failure: true
+
     - name: Sincronizar versión en Cargo.toml (workspace temporal)
       shell: bash
       env:
