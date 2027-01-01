@@ -254,7 +254,12 @@ runs:
       with:
         distribution: temurin
         java-version: ${{ inputs.java_version }}
-        cache: gradle
+
+    - name: Caché de Gradle (GitHub-hosted)
+      if: runner.environment == 'github-hosted'
+      uses: gradle/actions/setup-gradle@v4
+      with:
+        gradle-home-cache-cleanup: true
 
     - name: Preparar firma Release (GitHub Secrets opcionales)
       shell: bash
