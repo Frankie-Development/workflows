@@ -46,9 +46,9 @@ on:
         default: "local-builder"
         type: string
       timeout_minutes:
-        description: "Límite de minutos por etapa en la nube"
+        description: "Límite de minutos por etapa en la nube (por defecto 60 para apps pesadas como Typst Studio)"
         required: false
-        default: 35
+        default: 60
         type: number
       # --- Windows (Inno Setup 7 + splits + Portable Universal) ---
       enable_windows:
@@ -317,7 +317,7 @@ jobs:
           (inputs.runner_target == 'windows-2022' && needs.build_windows_2022.result == 'failure'))
       }}
     runs-on: [self-hosted, "${{ inputs.local_runner_label }}"]
-    timeout-minutes: 45
+    timeout-minutes: ${{ inputs.timeout_minutes }}
     steps:
       - uses: Frankie-Devs/workflows/.github/actions/rust-build-windows@main
         with:
@@ -380,7 +380,7 @@ jobs:
           needs.build_macos.result == 'failure')
       }}
     runs-on: [self-hosted, Linux, "${{ inputs.local_runner_label }}"]
-    timeout-minutes: 45
+    timeout-minutes: ${{ inputs.timeout_minutes }}
     steps:
       - uses: Frankie-Devs/workflows/.github/actions/rust-build-macos@main
         with:
@@ -482,7 +482,7 @@ jobs:
           needs.build_linux_x64_fallback.result == 'failure')
       }}
     runs-on: [self-hosted, Linux, "${{ inputs.local_runner_label }}"]
-    timeout-minutes: 45
+    timeout-minutes: ${{ inputs.timeout_minutes }}
     steps:
       - uses: Frankie-Devs/workflows/.github/actions/rust-build-linux@main
         with:

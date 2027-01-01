@@ -46,6 +46,7 @@ jobs:
       bump: ${{ github.event.inputs.bump || 'auto' }}
       exact_version: ${{ github.event.inputs.exact_version || '' }}
       runner_target: ${{ github.event.inputs.runner_target || 'auto' }}
+      timeout_minutes: 90
 
       # --- Windows (opcional: descomentar para splits Inno Setup 7 + Portable Universal) ---
       # enable_windows: true
