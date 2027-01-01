@@ -52,6 +52,13 @@ runs:
         ref: main
         token: ${{ inputs.github_token }}
 
+    - name: Caché de dependencias Rust (GitHub-hosted)
+      if: runner.environment == 'github-hosted'
+      uses: Swatinem/rust-cache@v2
+      with:
+        key: windows-${{ inputs.inno_arches }}
+        cache-on-failure: true
+
     # =========================================================================
     # RUTA NATIVA: WINDOWS (GitHub Actions windows-latest/2022 o PC local Windows)
     # =========================================================================
