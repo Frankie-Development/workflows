@@ -335,7 +335,7 @@ jobs:
 
   # macOS principal en la nube (siempre prioridad)
   build_macos:
-    name: "macOS (${{ inputs.macos_arches }})"
+    name: "macOS (macos-14)"
     needs: [prepare, prepare_local]
     if: >-
       ${{
@@ -504,7 +504,7 @@ jobs:
 
   # Linux ARM64
   build_linux_arm64:
-    name: "Linux ARM64 (${{ inputs.linux_formats }})"
+    name: "Linux ARM64 (nube)"
     needs: [prepare, prepare_local]
     if: >-
       ${{
